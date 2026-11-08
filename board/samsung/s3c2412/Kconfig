@@ -1,0 +1,18 @@
+if TARGET_S3C2412
+
+config SYS_BOARD
+	default "s3c2412"
+
+config SYS_VENDOR
+	default "samsung"
+
+config SYS_SOC
+	default "s3c24xx"
+
+config SYS_CONFIG_NAME
+	default "s3c2412"
+
+config TEXT_BASE
+	default 0x30000000
+
+endif

@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-2.0+
+/*
+ * Samsung S3C2412 Device Tree
+ * (C) 2026 S3C2412 support
+ */
+
+/dts-v1/;
+#include "s3c2412.dtsi"
+
+/ {
+	model = "Samsung S3C2412";
+	compatible = "samsung,s3c2412";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	memory@30000000 {
+		device_type = "memory";
+		reg = <0x30000000 0x04000000>; /* 64 MiB SDRAM */
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+};
+
+&uart0 {
+	status = "okay";
+};

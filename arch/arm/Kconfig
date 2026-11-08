@@ -772,6 +772,14 @@ config ARCH_S5PC1XX
 	select GPIO_EXTRA_HEADER
 	imply CMD_DM
 
+config ARCH_S3C24XX
+	bool "Samsung S3C24XX"
+	select CPU_ARM926EJS
+	select DM
+	select DM_SERIAL
+	select GPIO_EXTRA_HEADER
+	imply CMD_DM
+
 config ARCH_HIGHBANK
 	bool "Calxeda Highbank"
 	select CPU_V7A
@@ -2426,6 +2434,8 @@ source "arch/arm/mach-qemu/Kconfig"
 source "arch/arm/mach-rockchip/Kconfig"
 
 source "arch/arm/mach-s5pc1xx/Kconfig"
+
+source "arch/arm/mach-s3c24xx/Kconfig"
 
 source "arch/arm/mach-sc5xx/Kconfig"
 

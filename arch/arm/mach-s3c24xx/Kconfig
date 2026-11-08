@@ -1,0 +1,20 @@
+if ARCH_S3C24XX
+
+choice
+	prompt "S3C24XX Board select"
+	optional
+
+config TARGET_S3C2412
+	bool "Samsung S3C2412"
+	select OF_CONTROL
+	help
+	  Support for Samsung S3C2412 SoC with 64MB SDRAM.
+
+endchoice
+
+config SYS_SOC
+	default "s3c24xx"
+
+source "board/samsung/s3c2412/Kconfig"
+
+endif
