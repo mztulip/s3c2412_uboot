@@ -1245,7 +1245,7 @@ ifeq ($(CONFIG_SPL),)
 ifneq ($(patsubst "%",%,$(CONFIG_MTK_BROM_HEADER_INFO)),)
 INPUTS-$(CONFIG_ARCH_MEDIATEK) += u-boot-mtk.bin
 endif
-INPUTS-$(CONFIG_TARGET_S3C2412) += s3c2412-spl.bin u-boot-with-spl.bin
+INPUTS-$(CONFIG_TARGET_S3C2412) += s3c2412-spl.bin u-boot-with-spl.bin u-boot-ram.bin
 endif
 
 ifdef CONFIG_FUNCTION_TRACER
@@ -2073,6 +2073,16 @@ quiet_cmd_s3c2412_pad_cat = PADCAT  $@
 
 u-boot-with-spl.bin: s3c2412-spl.bin u-boot.bin FORCE
 	$(call if_changed,s3c2412_pad_cat)
+
+quiet_cmd_s3c2412_ram = RAMIMG  $@
+      cmd_s3c2412_ram = $(CC) $(c_flags) -D__ASSEMBLY__ -c -o arch/arm/mach-s3c24xx/trampoline.o $(srctree)/arch/arm/mach-s3c24xx/trampoline.S && \
+			$(LD) -Ttext=0x31000000 arch/arm/mach-s3c24xx/trampoline.o -o arch/arm/mach-s3c24xx/trampoline.elf && \
+			$(OBJCOPY) -O binary arch/arm/mach-s3c24xx/trampoline.elf arch/arm/mach-s3c24xx/trampoline.bin && \
+			$(OBJCOPY) -I binary -O binary --pad-to=0x100 --gap-fill=0xff arch/arm/mach-s3c24xx/trampoline.bin $@.pad && \
+			cat $@.pad u-boot.bin > $@ && rm -f $@.pad
+
+u-boot-ram.bin: u-boot.bin $(srctree)/arch/arm/mach-s3c24xx/trampoline.S FORCE
+	$(call if_changed,s3c2412_ram)
 
 ARCH_POSTLINK := $(wildcard $(srctree)/arch/$(ARCH)/Makefile.postlink)
 
