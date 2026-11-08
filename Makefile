@@ -1245,6 +1245,7 @@ ifeq ($(CONFIG_SPL),)
 ifneq ($(patsubst "%",%,$(CONFIG_MTK_BROM_HEADER_INFO)),)
 INPUTS-$(CONFIG_ARCH_MEDIATEK) += u-boot-mtk.bin
 endif
+INPUTS-$(CONFIG_TARGET_S3C2412) += s3c2412-spl.bin u-boot-with-spl.bin
 endif
 
 ifdef CONFIG_FUNCTION_TRACER
@@ -1808,10 +1809,12 @@ endif
 
 SPL_IMAGE := $(CONFIG_SPL_IMAGE:"%"=%)
 
+ifneq ($(CONFIG_TARGET_S3C2412),y)
 OBJCOPYFLAGS_u-boot-with-spl.bin = -I binary -O binary \
 				   --pad-to=$(CONFIG_SPL_PAD_TO)
 u-boot-with-spl.bin: $(SPL_IMAGE) $(SPL_PAYLOAD) FORCE
 	$(call if_changed,pad_cat)
+endif
 
 ifeq ($(CONFIG_ARCH_LPC32XX)$(CONFIG_SPL),yy)
 MKIMAGEFLAGS_lpc32xx-spl.img = -T lpc32xximage -a $(CONFIG_SPL_TEXT_BASE)
@@ -2055,6 +2058,21 @@ quiet_cmd_endian_swap = SWAP    $@
 
 u-boot-swap.bin: u-boot.bin FORCE
 	$(call if_changed,endian_swap)
+
+quiet_cmd_s3c2412_spl = AS/LD   $@
+      cmd_s3c2412_spl = $(CC) $(c_flags) -D__ASSEMBLY__ -c -o arch/arm/mach-s3c24xx/spl.o $(srctree)/arch/arm/mach-s3c24xx/spl.S && \
+			$(LD) -T $(srctree)/arch/arm/mach-s3c24xx/spl.lds arch/arm/mach-s3c24xx/spl.o -o arch/arm/mach-s3c24xx/spl.elf && \
+			$(OBJCOPY) -O binary arch/arm/mach-s3c24xx/spl.elf $@
+
+s3c2412-spl.bin: $(srctree)/arch/arm/mach-s3c24xx/spl.S $(srctree)/arch/arm/mach-s3c24xx/spl.lds prepare FORCE
+	$(call if_changed,s3c2412_spl)
+
+quiet_cmd_s3c2412_pad_cat = PADCAT  $@
+      cmd_s3c2412_pad_cat = $(OBJCOPY) -I binary -O binary --pad-to=0x40000 --gap-fill=0xff s3c2412-spl.bin $@.pad && \
+			    cat $@.pad u-boot.bin > $@ && rm -f $@.pad
+
+u-boot-with-spl.bin: s3c2412-spl.bin u-boot.bin FORCE
+	$(call if_changed,s3c2412_pad_cat)
 
 ARCH_POSTLINK := $(wildcard $(srctree)/arch/$(ARCH)/Makefile.postlink)
 

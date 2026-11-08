@@ -48,12 +48,13 @@
 #define INFORM1_OFFSET			0x74
 
 /* SDRAM Controller Offsets */
-#define BANKCFG_OFFSET			0x00
-#define BANKCON1_OFFSET			0x04
-#define BANKCON2_OFFSET			0x08
-#define BANKCON3_OFFSET			0x0C
-#define REFRESH_OFFSET			0x10
-#define TIMEOUT_OFFSET			0x14
+#define BANKCON0_OFFSET			0x00
+#define BANKCFG_OFFSET			0x04
+#define BANKCON1_OFFSET			0x08
+#define BANKCON2_OFFSET			0x0C
+#define BANKCON3_OFFSET			0x10
+#define REFRESH_OFFSET			0x14
+#define TIMEOUT_OFFSET			0x18
 
 /* EBI Offsets */
 #define EBICON_OFFSET			0x00
