@@ -52,5 +52,11 @@
 			reg = <0x50008000 0x1000>;
 			status = "disabled";
 		};
+
+		udc: usb-gadget@52000000 {
+			compatible = "samsung,s3c2412-udc", "samsung,s3c2410-udc";
+			reg = <0x52000000 0x1000>;
+			status = "disabled";
+		};
 	};
 };

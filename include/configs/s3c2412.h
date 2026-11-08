@@ -26,6 +26,7 @@
 /* Default Environment */
 #define CFG_EXTRA_ENV_SETTINGS \
 	"console=ttySAC0,115200n8\0" \
+	"dfu_alt_info=ram 0=uImage ram 31000000 100000\0" \
 	"bootargs=console=ttySAC0,115200 earlyprintk root=/dev/mtdblock3 rw rootfstype=ubifs\0" \
 	"loadaddr=0x30800000\0"
 
