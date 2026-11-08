@@ -45,7 +45,15 @@ config SYS_NAND_USE_FLASH_BBT
 
 config SYS_NAND_NO_SUBPAGE_WRITE
 	bool "Disable subpage write support"
-	depends on NAND_ARASAN || NAND_DAVINCI || NAND_KIRKWOOD
+	depends on NAND_ARASAN || NAND_DAVINCI || NAND_KIRKWOOD || NAND_S3C2410
+
+config NAND_S3C2410
+	bool "Support for Samsung S3C24XX NAND controller"
+	depends on ARCH_S3C24XX
+	default y
+	help
+	  This enables the NAND flash controller driver for Samsung S3C24XX
+	  (including S3C2412) SoCs.
 
 config DM_NAND_ATMEL
 	bool "Support Atmel NAND controller with DM support"

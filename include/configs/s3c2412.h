@@ -19,6 +19,10 @@
 #define CFG_SYS_INIT_RAM_ADDR		0x30000000
 #define CFG_SYS_INIT_RAM_SIZE		SZ_8M
 
+/* NAND Flash */
+#define CFG_SYS_NAND_BASE		0x4E000000
+#define CFG_SYS_MAX_NAND_DEVICE		1
+
 /* Default Environment */
 #define CFG_EXTRA_ENV_SETTINGS \
 	"console=ttySAC0,115200n8\0" \
