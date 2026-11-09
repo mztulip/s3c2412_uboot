@@ -23,6 +23,20 @@
 	chosen {
 		stdout-path = "serial0:115200n8";
 	};
+
+	/*
+	 * LCD left running by the vendor bootloader / WinCE (320x240 RGB565 at
+	 * PA 0x30100000, see wince.md). U-Boot only draws into it; the LCD
+	 * controller itself is not (re)programmed yet.
+	 */
+	framebuffer@30100000 {
+		compatible = "simple-framebuffer";
+		reg = <0x30100000 0x25800>;
+		width = <320>;
+		height = <240>;
+		stride = <640>;
+		format = "r5g6b5";
+	};
 };
 
 &uart0 {

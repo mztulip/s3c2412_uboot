@@ -5,6 +5,7 @@
  */
 
 #include <config.h>
+#include <cpu_func.h>
 #include <init.h>
 #include <fdtdec.h>
 #include <asm/global_data.h>
@@ -14,8 +15,29 @@
 
 DECLARE_GLOBAL_DATA_PTR;
 
+/*
+ * Debug marker without UART: fill quarter @idx of the framebuffer left
+ * running by WinCE/HaRET (same LCDSADDR1/2 decoding as trampoline.S).
+ */
+static void lcd_debug_band(int idx, u16 color)
+{
+	u32 sa1 = readl(0x4D000014), sa2 = readl(0x4D000018);
+	u32 start = (sa1 & 0x3FFFFFFF) << 1;
+	u32 end = (start & ~0x3FFFFF) | ((sa2 & 0x1FFFFF) << 1);
+	u32 q, a;
+
+	if (start < 0x30000000 || end <= start)
+		return;
+	q = (end - start) / 4;
+	for (a = start + idx * q; a < start + (idx + 1) * q; a += 2)
+		writew(color, a);
+	flush_dcache_all();
+}
+
 int board_init(void)
 {
+	lcd_debug_band(1, 0x07E0);	/* green: U-Boot reached board_init_r */
+
 	/* ARM Machine type for Linux booting (SMDK2413 / S3C2412 = 1009) */
 	gd->bd->bi_arch_number = 1009;
 	gd->bd->bi_boot_params = 0x30000100;

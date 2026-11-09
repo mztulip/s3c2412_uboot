@@ -42,3 +42,13 @@ CONFIG_USB_GADGET_S3C2410=y
 CONFIG_DM_USB_GADGET=y
 CONFIG_USB_GADGET_DOWNLOAD=y
 CONFIG_USB_FUNCTION_ACM=y
+CONFIG_USE_PREBOOT=y
+CONFIG_PREBOOT="setenv stdout serial,vidconsole; setenv stderr serial,vidconsole; version; echo; echo USB: czekam na konsole ttyACM 04e8:6601; setenv stdin serial,usbacm; setenv stdout serial,vidconsole,usbacm; setenv stderr serial,vidconsole,usbacm"
+# CONFIG_CYCLIC is not set
+# CONFIG_CMD_CLS is not set
+CONFIG_VIDEO=y
+CONFIG_VIDEO_FONT_6X8=y
+# CONFIG_VIDEO_FONT_8X16 is not set
+# CONFIG_VIDEO_LOGO is not set
+CONFIG_SYS_WHITE_ON_BLACK=y
+CONFIG_VIDEO_SIMPLE=y
