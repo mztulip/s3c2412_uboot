@@ -10,6 +10,16 @@
 
 void reset_cpu(ulong addr)
 {
+	/*
+	 * A software reset keeps GSTATUS2/3. The FreeBird vendor bootloader
+	 * takes 0x12345678 there as "resume from SLEEP" and hands over to
+	 * the WinCE OEMPowerOff loop, which goes straight back to sleep when
+	 * the power key is not held - the device looks switched off.
+	 * Clear the magic so every reset is a cold boot.
+	 */
+	writel(0, (void __iomem *)(S3C2412_GPIO_BASE + GSTATUS2_OFFSET));
+	writel(0, (void __iomem *)(S3C2412_GPIO_BASE + GSTATUS3_OFFSET));
+
 	/* Trigger S3C2412 software reset */
 	writel(S3C2412_SWRST_VAL, (void __iomem *)(S3C2412_CLKPWR_BASE + SWRSTCON_OFFSET));
 

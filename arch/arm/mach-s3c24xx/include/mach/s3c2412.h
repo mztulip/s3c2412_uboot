@@ -47,6 +47,16 @@
 #define INFORM0_OFFSET			0x70
 #define INFORM1_OFFSET			0x74
 
+/*
+ * GPIO block: GSTATUS2..5 are "inform" registers that survive a software
+ * reset and a SLEEP wake-up (only nRESET and the watchdog clear them).
+ * The FreeBird vendor bootloader reads GSTATUS2 at every start:
+ * 0x12345678 = resume from SLEEP (WinCE context, checksum in GSTATUS3),
+ * 0x87654321 = re-enter the OS image, anything else = cold boot.
+ */
+#define GSTATUS2_OFFSET			0xC4
+#define GSTATUS3_OFFSET			0xC8
+
 /* SDRAM Controller Offsets */
 #define BANKCON0_OFFSET			0x00
 #define BANKCFG_OFFSET			0x04

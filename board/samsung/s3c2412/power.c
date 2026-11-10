@@ -14,6 +14,9 @@
  *   (PWREN low) with GPG0 / EINT8 as the only wake-up source. GSTATUS2
  *   is left without the resume magic, so waking up is a cold boot of the
  *   vendor bootloader and WinCE (U-Boot only lives in RAM).
+ * - Every reset goes through reset_cpu(), which clears GSTATUS2/3 first:
+ *   a software reset keeps them, and the vendor bootloader would take
+ *   WinCE's 0x12345678 as "resume from SLEEP" and fall asleep again.
  * - Menu key: resets the navigation. The physical "menu" button scans
  *   as 0x62 (fbwdt keys on the board); the "menukey" environment
  *   variable overrides that, 0 makes any matrix key reset.
@@ -56,7 +59,6 @@
 #define GPJSLPCON	0x8C
 #define EXTINT0		0x98
 #define EXTINT1		0x9C
-#define GSTATUS2	0xC4
 
 #define WTCON		0x00
 #define WTDAT		0x04
@@ -210,7 +212,7 @@ static void __noreturn freebird_power_off(const char *why)
 	mdelay(50);
 
 	wdt_stop();
-	writel(0, GPIO(GSTATUS2));		/* no resume magic: cold boot */
+	writel(0, GPIO(GSTATUS2_OFFSET));	/* no resume magic: cold boot */
 
 	/* Display, RTC and ADC down, as OEMPowerOff does */
 	clrbits_le32(LCDCON1, 1);
