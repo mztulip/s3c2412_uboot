@@ -215,7 +215,7 @@ void do_not_used (struct pt_regs *pt_regs)
 	bad_mode ();
 }
 
-void do_fiq (struct pt_regs *pt_regs)
+__weak void do_fiq (struct pt_regs *pt_regs)
 {
 	efi_restore_gd();
 	printf ("fast interrupt request\n");
