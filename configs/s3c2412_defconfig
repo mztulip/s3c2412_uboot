@@ -43,6 +43,7 @@ CONFIG_DM_USB_GADGET=y
 CONFIG_USB_GADGET_DOWNLOAD=y
 CONFIG_USB_FUNCTION_ACM=y
 CONFIG_BOARD_LATE_INIT=y
+CONFIG_CMD_POWEROFF=y
 CONFIG_USE_PREBOOT=y
 CONFIG_PREBOOT="setenv stdout serial,vidconsole; setenv stderr serial,vidconsole; version; echo; echo USB: czekam na konsole ttyACM 0525:a4a7; setenv stdin serial,usbacm; setenv stdout serial,vidconsole,usbacm; setenv stderr serial,vidconsole,usbacm"
 # CONFIG_CMD_CLS is not set

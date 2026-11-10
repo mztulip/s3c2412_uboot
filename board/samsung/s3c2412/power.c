@@ -197,9 +197,9 @@ void do_fiq(struct pt_regs *pt_regs)
 	reset_cpu();
 }
 
-static void __noreturn freebird_power_off(void)
+static void __noreturn freebird_power_off(const char *why)
 {
-	printf("\nPower off (power key held)\n");
+	printf("\nPower off (%s)\n", why);
 	flush_dcache_all();
 
 	/* Wake-up is a rising edge, so let the key go first */
@@ -274,7 +274,7 @@ static void keys_poll(struct cyclic_info *c)
 		if (!power_since)
 			power_since = get_timer(0) ?: 1;
 		else if (get_timer(power_since) >= POWER_HOLD_MS)
-			freebird_power_off();
+			freebird_power_off("power key held");
 	} else {
 		power_since = 0;
 	}
@@ -305,6 +305,12 @@ int board_late_init(void)
 	wdt_start();
 	cyclic_register(&keys_cyclic, keys_poll, POLL_MS * 1000, "freebird_keys");
 	return 0;
+}
+
+/* "poweroff": same path as holding the power key */
+int do_poweroff(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
+{
+	freebird_power_off("poweroff command");
 }
 
 static int do_fbwdt(struct cmd_tbl *cmdtp, int flag, int argc,
