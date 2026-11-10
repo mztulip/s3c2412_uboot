@@ -14,8 +14,9 @@
  *   (PWREN low) with GPG0 / EINT8 as the only wake-up source. GSTATUS2
  *   is left without the resume magic, so waking up is a cold boot of the
  *   vendor bootloader and WinCE (U-Boot only lives in RAM).
- * - Menu key: resets the navigation (scan code from the "menukey"
- *   environment variable, any key when it is unset).
+ * - Menu key: resets the navigation. The physical "menu" button scans
+ *   as 0x62 (fbwdt keys on the board); the "menukey" environment
+ *   variable overrides that, 0 makes any matrix key reset.
  * - Watchdog: the WDT runs in interrupt-only mode and is kicked from a
  *   cyclic function. If U-Boot stops calling schedule() for
  *   WDT_TIMEOUT_S, the WDT interrupt (routed to FIQ, which U-Boot never
@@ -73,6 +74,7 @@
 #define ADCCON		((void __iomem *)S3C2412_ADC_BASE)
 
 #define KEY_POWER	0x80
+#define KEY_MENU	0x62		/* the "menu" button, measured with fbwdt keys */
 #define KEY_ROWS	0x1e		/* GPB1..GPB4 */
 #define KEY_ROWS_CON	0x3fc
 #define KEY_ROWS_OUT	0x154
@@ -281,7 +283,7 @@ static void keys_poll(struct cyclic_info *c)
 
 	/* A matrix key seen in two polls in a row */
 	if (code && code != KEY_POWER && code == last) {
-		menu = env_get_hex("menukey", 0);
+		menu = env_get_hex("menukey", KEY_MENU);
 		if (!menu || menu == code) {
 			printf("\nKey 0x%02x (menu): reset\n", code);
 			flush_dcache_all();
