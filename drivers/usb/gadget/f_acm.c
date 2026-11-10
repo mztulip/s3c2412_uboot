@@ -16,6 +16,7 @@
 #include <malloc.h>
 #include <memalign.h>
 #include <stdio_dev.h>
+#include <string.h>
 #include <version.h>
 #include <watchdog.h>
 
@@ -673,16 +674,27 @@ static int acm_stdio_stop(struct stdio_dev *dev)
 	return 0;
 }
 
+static void acm_stdio_flush(struct stdio_dev *dev)
+{
+	struct f_acm *f_acm = stdio_to_acm(dev);
+
+	if (f_acm)
+		__acm_tx(f_acm);
+}
+
 int drv_usbacm_init(void)
 {
 	struct stdio_dev stdio;
 
+	/* flush & co. must not be stack garbage: console_flush() calls them */
+	memset(&stdio, 0, sizeof(stdio));
 	strcpy(stdio.name, "usbacm");
 	stdio.flags = DEV_FLAGS_INPUT | DEV_FLAGS_OUTPUT;
 	stdio.tstc = acm_stdio_tstc;
 	stdio.getc = acm_stdio_getc;
 	stdio.putc = acm_stdio_putc;
 	stdio.puts = acm_stdio_puts;
+	STDIO_DEV_ASSIGN_FLUSH(&stdio, acm_stdio_flush);
 	stdio.start = acm_stdio_start;
 	stdio.stop = acm_stdio_stop;
 	stdio.priv = NULL;
