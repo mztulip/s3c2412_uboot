@@ -111,6 +111,7 @@ struct s3c2410_ep {
 struct s3c2410_request {
 	struct usb_request req;
 	struct list_head queue;
+	bool last_in_fifo;	/* IN: last packet written, host has not taken it */
 };
 
 struct s3c2410_udc {
@@ -146,6 +147,14 @@ static void s3c2410_udc_done(struct s3c2410_ep *ep, struct s3c2410_request *req,
 		req->req.complete(&ep->ep, &req->req);
 }
 
+static void s3c2410_udc_nuke(struct s3c2410_ep *ep, int status)
+{
+	while (!list_empty(&ep->queue))
+		s3c2410_udc_done(ep, list_entry(ep->queue.next,
+						struct s3c2410_request, queue),
+				 status);
+}
+
 static int s3c2410_udc_write_fifo(struct s3c2410_ep *ep, struct s3c2410_request *req)
 {
 	struct s3c2410_udc *dev = ep->dev;
@@ -155,12 +164,21 @@ static int s3c2410_udc_write_fifo(struct s3c2410_ep *ep, struct s3c2410_request 
 	u32 fifo_reg = S3C2410_UDC_EP0_FIFO_REG + (ep->num * 4);
 
 	count = req->req.length - req->req.actual;
-	if (count > ep->fifo_size) {
+	if (count > ep->fifo_size)
 		count = ep->fifo_size;
-		is_last = 0;
-	} else {
+
+	/*
+	 * A full packet only ends the transfer when no ZLP was asked for
+	 * (req.zero, set by composite when the reply is shorter than
+	 * wLength). Otherwise the next call sends the ZLP; without it the
+	 * host keeps sending IN tokens, e.g. for the 16-byte "Samsung"
+	 * string descriptor with a 16-byte EP0.
+	 */
+	if (count < ep->fifo_size)
 		is_last = 1;
-	}
+	else
+		is_last = req->req.actual + count == req->req.length &&
+			  !req->req.zero;
 
 	buf = req->req.buf + req->req.actual;
 	for (u32 i = 0; i < count; i++)
@@ -170,14 +188,25 @@ static int s3c2410_udc_write_fifo(struct s3c2410_ep *ep, struct s3c2410_request 
 
 	if (ep->num == 0) {
 		udc_write(dev, 0, S3C2410_UDC_INDEX_REG);
-		if (is_last)
+		if (is_last) {
 			udc_write(dev, S3C2410_UDC_EP0_CSR_IPKRDY | S3C2410_UDC_EP0_CSR_DE,
 				  S3C2410_UDC_EP0_CSR_REG);
-		else
+			dev->ep0state = EP0_IDLE;
+		} else {
 			udc_write(dev, S3C2410_UDC_EP0_CSR_IPKRDY, S3C2410_UDC_EP0_CSR_REG);
+		}
 	} else {
 		udc_write(dev, ep->num, S3C2410_UDC_INDEX_REG);
 		udc_write(dev, S3C2410_UDC_ICSR1_PKTRDY, S3C2410_UDC_IN_CSR1_REG);
+		/*
+		 * Complete only once the host has the packet (handle_ep sees
+		 * IN_PKT_RDY clear). Completing here, from inside usb_ep_queue(),
+		 * ran f_acm's tx_complete (tx_on = true) before __acm_tx set
+		 * tx_on = false after the queue call, and the console hung in
+		 * __acm_tx for good after the first echo with an idle FIFO.
+		 */
+		req->last_in_fifo = is_last;
+		return is_last;
 	}
 
 	if (is_last)
@@ -189,18 +218,16 @@ static int s3c2410_udc_write_fifo(struct s3c2410_ep *ep, struct s3c2410_request 
 static int s3c2410_udc_read_fifo(struct s3c2410_ep *ep, struct s3c2410_request *req)
 {
 	struct s3c2410_udc *dev = ep->dev;
-	u32 count;
+	u32 count, fifo_count;
 	int is_last = 0;
 	u8 *buf;
 	u32 fifo_reg = S3C2410_UDC_EP0_FIFO_REG + (ep->num * 4);
 
+	/* With INDEX = 0 the OUT count registers hold the EP0 count too */
 	udc_write(dev, ep->num, S3C2410_UDC_INDEX_REG);
-	if (ep->num == 0) {
-		count = ep->fifo_size;
-	} else {
-		count = udc_read(dev, S3C2410_UDC_OUT_FIFO_CNT1_REG) |
-			(udc_read(dev, S3C2410_UDC_OUT_FIFO_CNT2_REG) << 8);
-	}
+	count = udc_read(dev, S3C2410_UDC_OUT_FIFO_CNT1_REG) |
+		(udc_read(dev, S3C2410_UDC_OUT_FIFO_CNT2_REG) << 8);
+	fifo_count = count;
 
 	if (req->req.actual + count > req->req.length)
 		count = req->req.length - req->req.actual;
@@ -213,10 +240,11 @@ static int s3c2410_udc_read_fifo(struct s3c2410_ep *ep, struct s3c2410_request *
 
 	if (ep->num == 0) {
 		udc_write(dev, 0, S3C2410_UDC_INDEX_REG);
-		if (req->req.actual >= req->req.length) {
+		if (fifo_count < ep->fifo_size || req->req.actual >= req->req.length) {
 			is_last = 1;
 			udc_write(dev, S3C2410_UDC_EP0_CSR_SOPKTRDY | S3C2410_UDC_EP0_CSR_DE,
 				  S3C2410_UDC_EP0_CSR_REG);
+			dev->ep0state = EP0_IDLE;
 		} else {
 			udc_write(dev, S3C2410_UDC_EP0_CSR_SOPKTRDY,
 				  S3C2410_UDC_EP0_CSR_REG);
@@ -256,23 +284,50 @@ static void s3c2410_udc_handle_ep0(struct s3c2410_udc *dev)
 		return;
 	}
 
-	/* Clear setup end */
+	/* Clear setup end: the host gave up on the current control transfer */
 	if (ep0csr & S3C2410_UDC_EP0_CSR_SE) {
 		udc_write(dev, 0, S3C2410_UDC_INDEX_REG);
 		udc_write(dev, S3C2410_UDC_EP0_CSR_SSE, S3C2410_UDC_EP0_CSR_REG);
 		dev->ep0state = EP0_IDLE;
+		s3c2410_udc_nuke(ep, -ECONNRESET);
+		req = NULL;
 	}
 
 	if (ep0csr & S3C2410_UDC_EP0_CSR_OPKRDY) {
-		if (dev->ep0state == EP0_OUT_DATA_PHASE && req) {
-			s3c2410_udc_read_fifo(ep, req);
+		/*
+		 * The UDC has no SETUP flag: in the OUT data stage OPKRDY is a
+		 * data packet. Never parse it as a SETUP, even if the gadget has
+		 * not queued its request yet; the poll in the irq handler gets
+		 * back here once it has.
+		 */
+		if (dev->ep0state == EP0_OUT_DATA_PHASE) {
+			if (req)
+				s3c2410_udc_read_fifo(ep, req);
 			return;
 		}
+
+		/* New SETUP: nothing from an older control transfer survives */
+		s3c2410_udc_nuke(ep, -ECONNRESET);
+		req = NULL;
 
 		/* Read 8-byte setup packet from EP0 FIFO */
 		u8 *p = (u8 *)&crq;
 		for (int i = 0; i < 8; i++)
 			p[i] = udc_read(dev, S3C2410_UDC_EP0_FIFO_REG);
+
+		/*
+		 * DEBUG (FreeBird, no UART): log every SETUP packet to RAM so it
+		 * can be dumped on the LCD with "md.b 0x30f00000 0x100".
+		 * Word 0 = count, words 2.. = 8-byte packets (first 30 kept).
+		 */
+		{
+			u32 *log = (u32 *)0x30F00000;
+			u32 n = log[0];
+
+			if (n < 30)
+				memcpy(&log[2 + 2 * n], &crq, 8);
+			log[0] = n + 1;
+		}
 
 		/* Standard requests */
 		if (crq.bRequest == USB_REQ_SET_ADDRESS &&
@@ -294,21 +349,28 @@ static void s3c2410_udc_handle_ep0(struct s3c2410_udc *dev)
 			dev->ep0state = crq.wLength ? EP0_OUT_DATA_PHASE : EP0_IDLE;
 
 		udc_write(dev, 0, S3C2410_UDC_INDEX_REG);
-		if (crq.wLength == 0)
-			udc_write(dev, S3C2410_UDC_EP0_CSR_SOPKTRDY | S3C2410_UDC_EP0_CSR_DE,
-				  S3C2410_UDC_EP0_CSR_REG);
-		else
+		if (crq.wLength)
 			udc_write(dev, S3C2410_UDC_EP0_CSR_SOPKTRDY,
 				  S3C2410_UDC_EP0_CSR_REG);
 
-		if (dev->driver && dev->driver->setup) {
-			int ret = dev->driver->setup(&dev->gadget, &crq);
-			if (ret < 0) {
-				udc_write(dev, 0, S3C2410_UDC_INDEX_REG);
-				udc_write(dev, S3C2410_UDC_EP0_CSR_SENDSTL,
-					  S3C2410_UDC_EP0_CSR_REG);
-				dev->ep0state = EP0_IDLE;
-			}
+		int ret = -EOPNOTSUPP;
+
+		if (dev->driver && dev->driver->setup)
+			ret = dev->driver->setup(&dev->gadget, &crq);
+
+		/*
+		 * No data stage: ack (DATA_END) or stall only once the gadget
+		 * has decided, like the vendor bootloader and Linux do.
+		 */
+		udc_write(dev, 0, S3C2410_UDC_INDEX_REG);
+		if (ret < 0) {
+			udc_write(dev, (crq.wLength ? 0 : S3C2410_UDC_EP0_CSR_SOPKTRDY) |
+				  S3C2410_UDC_EP0_CSR_SENDSTL, S3C2410_UDC_EP0_CSR_REG);
+			dev->ep0state = EP0_IDLE;
+			s3c2410_udc_nuke(ep, -EPIPE);
+		} else if (!crq.wLength) {
+			udc_write(dev, S3C2410_UDC_EP0_CSR_SOPKTRDY | S3C2410_UDC_EP0_CSR_DE,
+				  S3C2410_UDC_EP0_CSR_REG);
 		}
 		return;
 	}
@@ -336,7 +398,14 @@ static void s3c2410_udc_handle_ep(struct s3c2410_ep *ep)
 				  S3C2410_UDC_IN_CSR1_REG);
 			return;
 		}
-		if (!(csr & S3C2410_UDC_ICSR1_PKTRDY) && req)
+		if (csr & S3C2410_UDC_ICSR1_PKTRDY)
+			return;
+		if (req && req->last_in_fifo) {
+			s3c2410_udc_done(ep, req, 0);
+			req = list_empty(&ep->queue) ? NULL :
+			      list_entry(ep->queue.next, struct s3c2410_request, queue);
+		}
+		if (req)
 			s3c2410_udc_write_fifo(ep, req);
 	} else {
 		u8 csr = udc_read(dev, S3C2410_UDC_OUT_CSR1_REG);
@@ -365,6 +434,7 @@ static int s3c2410_udc_irq(struct s3c2410_udc *dev)
 		dev->gadget.speed = USB_SPEED_FULL;
 		dev->address = 0;
 		dev->ep0state = EP0_IDLE;
+		s3c2410_udc_nuke(&dev->ep[0], -ESHUTDOWN);
 		udc_write(dev, 0, S3C2410_UDC_INDEX_REG);
 		udc_write(dev, (dev->ep[0].fifo_size >> 3), S3C2410_UDC_MAXP_REG);
 		if (dev->driver && dev->driver->reset)
@@ -381,8 +451,25 @@ static int s3c2410_udc_irq(struct s3c2410_udc *dev)
 			dev->driver->suspend(&dev->gadget);
 	}
 
-	if (ep_status & S3C2410_UDC_INT_EP0)
+	if (ep_status & S3C2410_UDC_INT_EP0) {
 		s3c2410_udc_handle_ep0(dev);
+	} else {
+		/*
+		 * Same as the bulk endpoints below: do not rely on the EP0
+		 * interrupt bit. On hardware some control requests (e.g. CDC
+		 * SET_CONTROL_LINE_STATE) were silently lost, leaving f_acm
+		 * with DTR=0 so it never sent anything to the host.
+		 */
+		udc_write(dev, 0, S3C2410_UDC_INDEX_REG);
+		u8 ep0csr = udc_read(dev, S3C2410_UDC_EP0_CSR_REG);
+
+		if ((ep0csr & (S3C2410_UDC_EP0_CSR_OPKRDY | S3C2410_UDC_EP0_CSR_SENTSTL |
+			       S3C2410_UDC_EP0_CSR_SE)) ||
+		    (dev->ep0state == EP0_IN_DATA_PHASE &&
+		     !(ep0csr & S3C2410_UDC_EP0_CSR_IPKRDY) &&
+		     !list_empty(&dev->ep[0].queue)))
+			s3c2410_udc_handle_ep0(dev);
+	}
 
 	for (int i = 1; i <= 4; i++) {
 		if (ep_status & (1 << i))
@@ -390,10 +477,19 @@ static int s3c2410_udc_irq(struct s3c2410_udc *dev)
 	}
 
 	for (int i = 1; i <= 4; i++) {
+		udc_write(dev, i, S3C2410_UDC_INDEX_REG);
 		if (!dev->ep[i].is_in) {
-			udc_write(dev, i, S3C2410_UDC_INDEX_REG);
 			if (udc_read(dev, S3C2410_UDC_OUT_CSR1_REG) & S3C2410_UDC_OCSR1_PKTRDY)
 				s3c2410_udc_handle_ep(&dev->ep[i]);
+		} else if (!list_empty(&dev->ep[i].queue) &&
+			   !(udc_read(dev, S3C2410_UDC_IN_CSR1_REG) & S3C2410_UDC_ICSR1_PKTRDY)) {
+			/*
+			 * A request queued while the FIFO was busy only moves on
+			 * the EP IN interrupt; if that bit is missed the queue
+			 * stalls for good (seen on hardware with f_acm). Poll it
+			 * like the OUT endpoints.
+			 */
+			s3c2410_udc_handle_ep(&dev->ep[i]);
 		}
 	}
 
@@ -439,6 +535,13 @@ static int s3c2410_udc_ep_enable(struct usb_ep *_ep, const struct usb_endpoint_d
 			  S3C2410_UDC_IN_CSR1_REG);
 		udc_write(dev, S3C2410_UDC_ICSR2_MODEIN, S3C2410_UDC_IN_CSR2_REG);
 	} else {
+		/*
+		 * The endpoint direction is IN_CSR2.MODE_IN, which comes out of
+		 * a bus reset set (IN). Clear it or the UDC ignores OUT tokens
+		 * (host sees -EIO on every bulk OUT). Same as Linux.
+		 */
+		udc_write(dev, S3C2410_UDC_ICSR1_CLRDT, S3C2410_UDC_IN_CSR1_REG);
+		udc_write(dev, 0, S3C2410_UDC_IN_CSR2_REG);
 		udc_write(dev, S3C2410_UDC_OCSR1_FFLUSH | S3C2410_UDC_OCSR1_CLRDT,
 			  S3C2410_UDC_OUT_CSR1_REG);
 		udc_write(dev, 0, S3C2410_UDC_OUT_CSR2_REG);
@@ -486,6 +589,20 @@ static int s3c2410_udc_queue(struct usb_ep *_ep, struct usb_request *_req, gfp_t
 
 	req->req.actual = 0;
 	req->req.status = -EINPROGRESS;
+	req->last_in_fifo = false;
+
+	/*
+	 * No data stage (SET_CONFIGURATION, SET_CONTROL_LINE_STATE, ...):
+	 * the gadget queues a zero-length request and the status stage is
+	 * acked by handle_ep0 when setup() returns. Complete it right away.
+	 * Left on the queue it was the next SETUP's "request", and since
+	 * composite reuses one ep0 request, re-queueing it corrupted the list.
+	 */
+	if (ep->num == 0 && dev->ep0state == EP0_IDLE) {
+		s3c2410_udc_done(ep, req, 0);
+		return 0;
+	}
+
 	list_add_tail(&req->queue, &ep->queue);
 
 	if (ep->num == 0) {
@@ -565,6 +682,8 @@ static int s3c2410_udc_start(struct usb_gadget *g, struct usb_gadget_driver *dri
 	struct s3c2410_udc *dev = container_of(g, struct s3c2410_udc, gadget);
 
 	dev->driver = driver;
+
+	memset((void *)0x30F00000, 0, 256);	/* DEBUG: SETUP log, see handle_ep0 */
 
 	udc_write(dev, 0, S3C2410_UDC_PWR_REG);
 	udc_write(dev, 0, S3C2410_UDC_FUNC_ADDR_REG);
