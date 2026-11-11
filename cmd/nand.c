@@ -478,6 +478,9 @@ static int raw_access(struct mtd_info *mtd, void *buf, loff_t off,
 	int ret = 0;
 
 	while (count--) {
+		/* keep cyclic functions (FreeBird watchdog kick, keys) running on long transfers */
+		schedule();
+
 		/* Raw access */
 		mtd_oob_ops_t ops = {
 			.datbuf = buf,
