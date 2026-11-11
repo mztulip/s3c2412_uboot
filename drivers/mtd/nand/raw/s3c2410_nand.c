@@ -58,14 +58,7 @@ static void s3c2412_nand_read_buf(struct mtd_info *mtd, uint8_t *buf, int len)
 {
 	void __iomem *base = (void __iomem *)S3C2412_NAND_BASE;
 
-	if (((uintptr_t)buf & 3) == 0) {
-		uint32_t *p32 = (uint32_t *)buf;
-		while (len >= 4) {
-			*p32++ = readl(base + NFDATA_OFFSET);
-			len -= 4;
-		}
-		buf = (uint8_t *)p32;
-	}
+	/* byte reads only: the Mesada ECC engine is fed like the vendor firmware does (ldrb) */
 	while (len > 0) {
 		*buf++ = readb(base + NFDATA_OFFSET);
 		len--;
