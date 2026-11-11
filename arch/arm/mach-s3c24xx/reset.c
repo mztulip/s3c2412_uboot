@@ -11,7 +11,10 @@
 #define CLKPWR(off)	((void __iomem *)(S3C2412_CLKPWR_BASE + (off)))
 #define GPIO(off)	((void __iomem *)(S3C2412_GPIO_BASE + (off)))
 
-void reset_cpu(ulong addr)
+void __noreturn freebird_reboot(void);
+
+/* Plain SoC reset: GPIOs (incl. the power hold pin) are cleared, see freebird_reboot() */
+void __noreturn freebird_hw_reset(void)
 {
 	/*
 	 * A software reset keeps GSTATUS2/3. The FreeBird vendor bootloader
@@ -46,4 +49,10 @@ void reset_cpu(ulong addr)
 
 	while (1)
 		;
+}
+
+void reset_cpu(ulong addr)
+{
+	/* The SoC reset would drop the power hold pin (GPG11); reboot through SLEEP + RTC alarm */
+	freebird_reboot();
 }

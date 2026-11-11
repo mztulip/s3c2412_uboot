@@ -201,22 +201,48 @@ void do_fiq(struct pt_regs *pt_regs)
 	reset_cpu();
 }
 
-static void __noreturn freebird_power_off(const char *why)
+#define RTCALM		((void __iomem *)(S3C2412_RTC_BASE + 0x50))
+#define ALMSEC		((void __iomem *)(S3C2412_RTC_BASE + 0x54))
+#define BCDSEC		((void __iomem *)(S3C2412_RTC_BASE + 0x70))
+
+void __noreturn freebird_hw_reset(void);
+
+static void __noreturn freebird_sleep(const char *why, bool reboot)
 {
-	printf("\nPower off (%s)\n", why);
+	printf("\n%s (%s)\n", reboot ? "Reboot via SLEEP" : "Power off", why);
 	flush_dcache_all();
 
-	/* Wake-up is a rising edge, so let the key go first */
-	while (readl(GPIO(GPGDAT_OFFSET)) & 1)
-		;
-	mdelay(50);
+	if (!reboot) {
+		/* Wake-up is a rising edge, so let the key go first */
+		while (readl(GPIO(GPGDAT_OFFSET)) & 1)
+			;
+		mdelay(50);
+	}
 
 	wdt_stop();
 	writel(0, GPIO(GSTATUS2_OFFSET));	/* no resume magic: cold boot */
+	writel(0, GPIO(GSTATUS3_OFFSET));
 
 	/* Display, RTC and ADC down, as OEMPowerOff does */
 	clrbits_le32(LCDCON1, 1);
-	writel(0, RTCCON);
+	if (reboot) {
+		/*
+		 * A plain SoC reset clears the GPIOs, GPG11 (power hold) included, and the
+		 * board powers itself off. SLEEP keeps GPG11 (GPGSLPCON), so wake up from an
+		 * RTC alarm 2 s ahead: the chip restarts like a power key wake-up.
+		 */
+		u32 sec, bcd, n;
+
+		setbits_le32(RTCCON, 1);
+		bcd = readl(BCDSEC) & 0x7f;
+		sec = (bcd >> 4) * 10 + (bcd & 15);
+		n = (sec + 2) % 60;
+		writel(0, RTCALM);
+		writel(((n / 10) << 4) | (n % 10), ALMSEC);
+		writel(0x41, RTCALM);		/* global + second alarm */
+	} else {
+		writel(0, RTCCON);
+	}
 	setbits_le32(ADCCON, 4);
 
 	/* GPIO sleep states from the OAL (wince.md, "OEMPowerOff") */
@@ -254,14 +280,27 @@ static void __noreturn freebird_power_off(const char *why)
 	writel(0xffffffff, INTC(SRCPND_OFFSET));
 	writel(0xffffffff, INTC(INTPND_OFFSET));
 
-	/* STANDBYWFI = SLEEP, RTC wake-up masked, then wait for interrupt */
-	writel(0x3c0, CLKPWR(PWRCFG_OFFSET));
+	/* STANDBYWFI = SLEEP, RTC wake-up masked (reboot: unmasked), then wait for interrupt */
+	if (reboot)
+		clrbits_le32(INTC(INTMSK_OFFSET), 1 << 30);	/* INT_RTC */
+	writel(reboot ? 0x2c0 : 0x3c0, CLKPWR(PWRCFG_OFFSET));
 	asm volatile("mcr p15, 0, %0, c7, c0, 4" : : "r" (0) : "memory");
 
 	/* Still here: the key bounced and woke us up at once */
-	reset_cpu();
+	freebird_hw_reset();
 	for (;;)
 		;
+}
+
+static void __noreturn freebird_power_off(const char *why)
+{
+	freebird_sleep(why, false);
+}
+
+/* Called by reset_cpu() */
+void __noreturn freebird_reboot(void)
+{
+	freebird_sleep("reset", true);
 }
 
 static void keys_poll(struct cyclic_info *c)
