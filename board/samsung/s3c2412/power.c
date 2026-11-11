@@ -33,6 +33,8 @@
 #include <cpu_func.h>
 #include <cyclic.h>
 #include <env.h>
+#include <g_dnl.h>
+#include <asm/u-boot-arm.h>
 #include <init.h>
 #include <stdio.h>
 #include <time.h>
@@ -396,3 +398,31 @@ U_BOOT_CMD(fbwdt, 2, 0, do_fbwdt,
 	   "fbwdt on   - start it again (" __stringify(WDT_TIMEOUT_S) " s)\n"
 	   "fbwdt hang - hang on purpose to test the watchdog\n"
 	   "fbwdt keys - print key scan codes (for the menukey variable)");
+
+/*
+ * "chain <addr>": start another image (a new U-Boot loaded with loady, u-boot-ram.bin at 0x31000000) after
+ * shutting the USB gadget down properly. A plain "go" leaves the UDC configured: the next U-Boot enumerates
+ * but its bulk OUT endpoint never works (seen on the board 2026-11-11).
+ */
+static int do_chain(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
+{
+	ulong addr;
+
+	if (argc != 2)
+		return CMD_RET_USAGE;
+	addr = hextoul(argv[1], NULL);
+	printf("chain: stopping USB, jumping to 0x%lx\n", addr);
+	flush_dcache_all();
+	mdelay(200);			/* let the message out */
+	board_quiesce_devices();	/* cyclic keys + watchdog off */
+	g_dnl_unregister();		/* gadget stop: D+ pull-up off, UDC reset */
+	g_dnl_clear_detach();
+	mdelay(1500);			/* the host must see the disconnect */
+	cleanup_before_linux();
+	((void (*)(void))addr)();
+	return CMD_RET_FAILURE;
+}
+
+U_BOOT_CMD(chain, 2, 0, do_chain,
+	   "stop USB and start an image in RAM",
+	   "<addr> - e.g. chain 0x31000000 for u-boot-ram.bin loaded with loady");
