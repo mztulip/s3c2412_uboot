@@ -228,6 +228,15 @@ config USB_FUNCTION_THOR
 	  Enable Tizen's THOR download protocol support in U-Boot. It
 	  allows downloading images into memory and flash them to target device.
 
+config USB_FUNCTION_FBDUMP
+	bool "FreeBird RAM dump over a vendor bulk IN endpoint"
+	depends on USB_FUNCTION_ACM
+	select MD5
+	help
+	  Adds a vendor-specific USB interface with one bulk IN endpoint next
+	  to the CDC ACM console and the 'fbdump' command, which streams a RAM
+	  region (header + data + md5) to a libusb host.
+
 config USB_FUNCTION_ACM
 	bool "Enable CDC ACM gadget"
 	select SYS_STDIO_DEREGISTER

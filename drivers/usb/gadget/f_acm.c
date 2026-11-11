@@ -27,6 +27,8 @@
 
 #define REQ_SIZE_MAX	512
 
+int fbdump_add(struct usb_configuration *c);
+
 struct f_acm {
 	int ctrl_id;
 	int data_id;
@@ -557,6 +559,12 @@ static int acm_add(struct usb_configuration *c)
 	status = usb_add_function(c, &f_acm->usb_function);
 	if (status)
 		goto err;
+
+	if (CONFIG_IS_ENABLED(USB_FUNCTION_FBDUMP)) {
+		status = fbdump_add(c);
+		if (status)
+			printf("fbdump: not added (%d)\n", status);
+	}
 
 	buf_init(&f_acm->rx_buf, 2048);
 	buf_init(&f_acm->tx_buf, 2048);
