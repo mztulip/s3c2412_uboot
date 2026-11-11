@@ -202,8 +202,12 @@ int board_nand_init(struct nand_chip *nand)
 {
 	void __iomem *base = (void __iomem *)S3C2412_NAND_BASE;
 
-	/* TACLS=2, TWRPH0=4, TWRPH1=2 */
-	writel(0x00002420, base + NFCONF_OFFSET);
+	/*
+	 * TACLS=2, TWRPH0=4, TWRPH1=2; bit 24 selects the 4-bit MLC ECC engine (the vendor
+	 * bootloader and WinCE OAL set it before every MLC access; without it ECCDecDone
+	 * never comes and nothing is corrected)
+	 */
+	writel(0x01002420, base + NFCONF_OFFSET);
 
 	/* Enable controller, soft WP=1 (write enabled), nFCE=1 (inactive) */
 	writel(0x00010003, base + NFCONT_OFFSET);
