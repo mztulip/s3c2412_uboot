@@ -324,6 +324,10 @@ static int do_fal(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 			return CMD_RET_FAILURE;
 		return CMD_RET_SUCCESS;
 	}
+	if (argc == 2 && !strcmp(argv[1], "status")) {
+		printf("fal: %s\n", !fal ? "not mounted" : fal_writable ? "mounted read-write" : "mounted read-only");
+		return CMD_RET_SUCCESS;
+	}
 	if (argc == 5 && !strcmp(argv[1], "put"))
 		return fal_put(simple_strtoul(argv[2], NULL, 16), simple_strtoull(argv[3], NULL, 16), argv[4]) ?
 		       CMD_RET_FAILURE : CMD_RET_SUCCESS;
@@ -345,4 +349,5 @@ U_BOOT_CMD(fal, 5, 0, do_fal,
 	   "scan [<b0> <b1>]  - mount read-only, register 'fal 0' (fatls/fatload)\n"
 	   "fal rw [<b0> <b1>] - mount read-write (marks stale copies like WinCE), enables writes (fatwrite)\n"
 	   "fal put <addr> <len> <path> - crash-safe file replace (temporary name, then rename)\n"
+	   "fal status         - not mounted / mounted read-only / mounted read-write\n"
 	   "fal sector <L>     - physical location of FAL sector L");
