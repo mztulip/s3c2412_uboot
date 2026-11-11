@@ -1721,7 +1721,7 @@ static int delete_dentry_long(fat_itr *itr)
 	return delete_dentry_link(itr);
 }
 
-int fat_unlink(const char *filename)
+static int unlink_file(const char *filename, bool free_chain)
 {
 	fsdata fsdata = { .fatbuf = NULL, };
 	fat_itr *itr = NULL;
@@ -1776,13 +1776,59 @@ int fat_unlink(const char *filename)
 		}
 	}
 
-	ret = delete_dentry_long(itr);
+	ret = free_chain ? delete_dentry_long(itr) : delete_dentry_link(itr);
 
 exit:
 	free(fsdata.fatbuf);
 	free(itr);
 	free(filename_copy);
 
+	return ret;
+}
+
+int fat_unlink(const char *filename)
+{
+	return unlink_file(filename, true);
+}
+
+/* Remove only the directory entry (LFN included), keep the cluster chain: for a name whose chain another entry now owns. */
+int fat_unlink_name_only(const char *filename)
+{
+	return unlink_file(filename, false);
+}
+
+/* Start cluster of an existing regular file (0 for an empty file); returns 0 on success. */
+int fat_file_start_cluster(const char *filename, unsigned int *start)
+{
+	fsdata datablock = { .fatbuf = NULL, };
+	fsdata *mydata = &datablock;		/* used by the START macro */
+	fat_itr *itr = malloc_cache_aligned(sizeof(fat_itr));
+	char *copy = strdup(filename), *dirname, *basename;
+	int ret = -ENOMEM;
+	dir_entry *dent;
+
+	if (!itr || !copy)
+		goto exit;
+	split_filename(copy, &dirname, &basename);
+	ret = fat_itr_root(itr, &datablock);
+	if (ret)
+		goto exit;
+	ret = fat_itr_resolve(itr, dirname, TYPE_DIR);
+	if (ret) {
+		ret = -ENOENT;
+		goto exit;
+	}
+	dent = find_directory_entry(itr, basename);
+	if (!dent || fat_itr_isdir(itr)) {
+		ret = -ENOENT;
+		goto exit;
+	}
+	*start = START(dent);
+	ret = 0;
+exit:
+	free(datablock.fatbuf);
+	free(itr);
+	free(copy);
 	return ret;
 }
 

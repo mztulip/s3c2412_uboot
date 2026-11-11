@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0+
 /*
- * Lark FreeBird: keys, power-off and watchdog
+ * keys, power-off and watchdog
  * (C) 2026 S3C2412 support
  *
  * The behaviour follows the vendor WinCE image (see wince.md):

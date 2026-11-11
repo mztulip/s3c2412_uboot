@@ -292,6 +292,36 @@ static void acm_tx_complete(struct usb_ep *ep, struct usb_request *req)
 	f_acm->tx_on = true;
 }
 
+static struct {
+	u8 *dst;
+	size_t len, got, extra;
+} acm_sink;
+
+int acm_rx_sink_start(void *dst, size_t len)
+{
+	if (!default_acm_function || !default_acm_function->connected)
+		return -ENODEV;
+	acm_sink.got = acm_sink.extra = 0;
+	acm_sink.len = len;
+	acm_sink.dst = dst;
+	return 0;
+}
+
+/* Polls the UDC; returns the number of bytes received so far (sink stays active). */
+size_t acm_rx_sink_poll(void)
+{
+	dm_usb_gadget_handle_interrupts(default_acm_function->udc);
+	return acm_sink.got;
+}
+
+size_t acm_rx_sink_stop(size_t *extra)
+{
+	acm_sink.dst = NULL;
+	if (extra)
+		*extra = acm_sink.extra;
+	return acm_sink.got;
+}
+
 static void acm_rx_complete(struct usb_ep *ep, struct usb_request *req)
 {
 	struct f_acm *f_acm = req->context;
@@ -299,7 +329,18 @@ static void acm_rx_complete(struct usb_ep *ep, struct usb_request *req)
 	if (req->status)
 		return;
 
-	buf_push(&f_acm->rx_buf, req->buf, req->actual);
+	if (acm_sink.dst) {
+		/* raw sink (rxbin): bytes go straight to RAM, never through the 2 KiB circbuf */
+		size_t n = req->actual;
+
+		if (n > acm_sink.len - acm_sink.got)
+			n = acm_sink.len - acm_sink.got;
+		memcpy(acm_sink.dst + acm_sink.got, req->buf, n);
+		acm_sink.got += n;
+		acm_sink.extra += req->actual - n;
+	} else {
+		buf_push(&f_acm->rx_buf, req->buf, req->actual);
+	}
 
 	/* Queue RX req again */
 	req->actual = 0;

@@ -37,6 +37,7 @@
 #include <asm/byteorder.h>
 #include <jffs2/jffs2.h>
 #include <nand.h>
+#include <fbnand.h>
 #include <display_options.h>
 
 #include "legacy-mtd-utils.h"
@@ -676,6 +677,11 @@ static int do_nand(struct cmd_tbl *cmdtp, int flag, int argc,
 
 		mtd = get_nand_dev_by_index(dev);
 
+		if (fbnand_check_write(cmd, off, size)) {
+			printf("ERROR\n");
+			return 1;
+		}
+
 		memset(&opts, 0, sizeof(opts));
 		opts.offset = off;
 		opts.length = size;
@@ -782,9 +788,18 @@ static int do_nand(struct cmd_tbl *cmdtp, int flag, int argc,
 		}
 
 		mtd = get_nand_dev_by_index(dev);
+		if (!read && fbnand_check_write("write", off,
+						raw ? pagecount * mtd->writesize : rwsize)) {
+			puts("ERROR\n");
+			return 1;
+		}
 		buf = map_sysmem(addr, maxsize);
 
-		if (!s || !strcmp(s, ".jffs2") ||
+		if (s && !strcmp(s, ".safe") && !read) {
+			/* erase + program + verify per block, bad blocks skipped and failing ones marked (zone 'own') */
+			ret = nand_write_skip_bad(mtd, off, &rwsize, NULL, maxsize, buf,
+						  WITH_SAFE_WRITE | WITH_WR_VERIFY);
+		} else if (!s || !strcmp(s, ".jffs2") ||
 		    !strcmp(s, ".e") || !strcmp(s, ".i")) {
 			if (read)
 				ret = nand_read_skip_bad(mtd, off, &rwsize,
@@ -938,7 +953,9 @@ static int do_nand(struct cmd_tbl *cmdtp, int flag, int argc,
 		while (argc > 0) {
 			addr = hextoul(*argv, NULL);
 
-			if (mtd_block_markbad(mtd, addr)) {
+			if (fbnand_check_write("markbad", addr, mtd->erasesize)) {
+				ret = 1;
+			} else if (mtd_block_markbad(mtd, addr)) {
 				printf("block 0x%08lx NOT marked "
 					"as bad! ERROR %d\n",
 					addr, ret);
@@ -1030,6 +1047,7 @@ U_BOOT_LONGHELP(nand,
 	"    read/write 'size' bytes starting at offset 'off'\n"
 	"    to/from memory address 'addr', skipping bad blocks.\n"
 	"nand read.raw - addr off|partition [pages]\n"
+	"nand write.safe - addr off|partition size  (erase+write+verify per block, own zone; bad blocks marked)\n"
 	"nand write.raw[.noverify] - addr off|partition [pages]\n"
 	"    Use read.raw/write.raw to avoid ECC and access the flash as-is.\n"
 #ifdef CONFIG_CMD_NAND_TRIMFFS

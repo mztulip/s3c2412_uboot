@@ -576,6 +576,7 @@ int nand_write_skip_bad(struct mtd_info *mtd, loff_t offset, size_t *length,
 	size_t left_to_write = *length;
 	size_t used_for_write = 0;
 	u_char *p_buffer = buffer;
+	loff_t start_offset = offset;
 	int need_skip;
 
 	if (actual)
@@ -617,7 +618,7 @@ int nand_write_skip_bad(struct mtd_info *mtd, loff_t offset, size_t *length,
 		return -EFBIG;
 	}
 
-	if (!need_skip && !(flags & WITH_DROP_FFS)) {
+	if (!need_skip && !(flags & (WITH_DROP_FFS | WITH_SAFE_WRITE))) {
 		rval = nand_write(mtd, offset, length, buffer);
 
 		if ((flags & WITH_WR_VERIFY) && !rval)
@@ -657,6 +658,37 @@ int nand_write_skip_bad(struct mtd_info *mtd, loff_t offset, size_t *length,
 					&write_size);
 #endif
 
+		if (flags & WITH_SAFE_WRITE) {
+			/* erase, program, verify; a failing block is marked bad and the data goes to the next one */
+			struct erase_info ei = { .addr = block_start, .len = mtd->erasesize };
+
+			if (block_offset == 0)
+				rval = mtd_erase(mtd, &ei);
+			else
+				rval = 0;
+			if (!rval) {
+				rval = nand_write(mtd, offset, &truncated_write_size, p_buffer);
+				if (!rval)
+					rval = nand_verify(mtd, offset, truncated_write_size, p_buffer);
+			}
+			if (rval) {
+				printf("Block 0x%08llx failed (%d): marking bad, moving on\n", block_start, rval);
+				if (mtd_block_markbad(mtd, block_start))
+					printf("Block 0x%08llx: markbad FAILED\n", block_start);
+				offset += mtd->erasesize - block_offset;
+				if (offset >= mtd->size) {
+					puts("Out of good blocks\n");
+					*length -= left_to_write;
+					return -ENOSPC;
+				}
+				continue;
+			}
+			offset += write_size;
+			p_buffer += write_size;
+			left_to_write -= write_size;
+			continue;
+		}
+
 		rval = nand_write(mtd, offset, &truncated_write_size,
 				p_buffer);
 
@@ -676,6 +708,9 @@ int nand_write_skip_bad(struct mtd_info *mtd, loff_t offset, size_t *length,
 
 		left_to_write -= write_size;
 	}
+
+	if (actual && (flags & WITH_SAFE_WRITE))
+		*actual = offset - start_offset;	/* span used, bad blocks included */
 
 	return 0;
 }
