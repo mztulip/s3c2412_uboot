@@ -38,6 +38,7 @@ static struct {
 	{ UCLASS_RKMTD, "rkmtd" },
 	{ UCLASS_MTD, "mtd" },
 	{ UCLASS_MTD, "ubi" },
+	{ UCLASS_ROOT, "fal" },	/* FreeBird: WinCE \NANDFlash volume (board/samsung/s3c2412/fal.c) */
 };
 
 enum uclass_id blk_get_uclass_id(const char *uclass_idname)
