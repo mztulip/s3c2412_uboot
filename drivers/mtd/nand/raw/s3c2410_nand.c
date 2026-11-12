@@ -209,8 +209,12 @@ int board_nand_init(struct nand_chip *nand)
 	 */
 	writel(0x01002420, base + NFCONF_OFFSET);
 
-	/* Enable controller, soft WP=1 (write enabled), nFCE=1 (inactive) */
-	writel(0x00010003, base + NFCONT_OFFSET);
+	/*
+	 * Enable controller, nFCE=1 (inactive). Bit 16 is Soft Lock, NOT a write enable: its reset value is 1 and with
+	 * NFSBLK == NFEBLK == 0 the whole NAND is locked, so every program and erase is silently ignored while the chip
+	 * status still reads "pass" (found on the board 2026-11-12; the vendor code runs with NFCONT = 0x45, bit 16 clear).
+	 */
+	writel(0x00000003, base + NFCONT_OFFSET);
 
 	nand->IO_ADDR_R = (void __iomem *)(S3C2412_NAND_BASE + NFDATA_OFFSET);
 	nand->IO_ADDR_W = (void __iomem *)(S3C2412_NAND_BASE + NFDATA_OFFSET);
