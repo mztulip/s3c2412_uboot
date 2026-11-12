@@ -38,8 +38,11 @@ int board_init(void)
 {
 	lcd_debug_band(1, 0x07E0);	/* green: U-Boot reached board_init_r */
 
-	/* ARM Machine type for Linux booting (SMDK2413 / S3C2412 = 1009) */
-	gd->bd->bi_arch_number = 1009;
+	/*
+	 * ARM machine type for Linux: MACH_TYPE_SMDK2413 = 1022. Linux 6.1 mach-smdk2413.c has three records (S3C2413 887, SMDK2412 1009,
+	 * SMDK2413 1022) but only the last one calls s3c2412_init_clocks(): with 1009 the clock tree is never initialised.
+	 */
+	gd->bd->bi_arch_number = 1022;
 	gd->bd->bi_boot_params = 0x30000100;
 
 	return 0;

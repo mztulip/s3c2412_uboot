@@ -713,8 +713,15 @@ static int s3c2410_udc_get_frame(struct usb_gadget *g)
 		(udc_read(dev, S3C2410_UDC_FRAME_NUM2_REG) << 8);
 }
 
+/* Board hook: D+ pull-up (on this board GPC7, see board/samsung/s3c2412/power.c). The gadget core calls pullup(1) after the gadget driver is
+ * bound and pullup(0) when it is unregistered, so the host sees a disconnect/connect and enumerates the device cleanly. */
+__weak void s3c2410_udc_board_pullup(int on)
+{
+}
+
 static int s3c2410_udc_pullup(struct usb_gadget *g, int is_on)
 {
+	s3c2410_udc_board_pullup(is_on);
 	return 0;
 }
 

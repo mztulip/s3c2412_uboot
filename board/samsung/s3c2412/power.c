@@ -404,6 +404,19 @@ U_BOOT_CMD(fbwdt, 2, 0, do_fbwdt,
  * shutting the USB gadget down properly. A plain "go" leaves the UDC configured: the next U-Boot enumerates
  * but its bulk OUT endpoint never works (seen on the board 2026-11-11).
  */
+/*
+ * D+ pull-up of the board = GPC7 (the vendor bootloader sets GPCCON = 0xaaaa6aaa, GPCDAT = 0x80 at start; the poweroff path below
+ * sets GPCCON = 0 = "USB connect off"). Level first, then the direction, so that the pin does not glitch low.
+ */
+void s3c2410_udc_board_pullup(int on)
+{
+	u32 dat = readl(GPIO(GPCDAT_OFFSET));
+
+	dat = on ? (dat | 0x80) : (dat & ~0x80);
+	writel(dat, GPIO(GPCDAT_OFFSET));
+	writel((readl(GPIO(GPCCON_OFFSET)) & ~(3 << 14)) | (1 << 14), GPIO(GPCCON_OFFSET));
+}
+
 static int do_chain(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 {
 	ulong addr;
