@@ -61,6 +61,8 @@ static int io_read_spare(void *ctx, ftl_u32 row, ftl_u8 *spare)
 	return 0;
 }
 
+static int fal_dbg;	/* 'fal debug 1': trace block I/O and every failed NAND operation */
+
 static int io_read_raw(void *ctx, ftl_u32 row, ftl_u8 *page)
 {
 	struct mtd_info *mtd = ctx;
@@ -77,6 +79,10 @@ static int io_read_sector(void *ctx, ftl_u32 row, ftl_u8 *buf)
 	size_t retlen;
 	int ret = mtd_read(mtd, (loff_t)row * mtd->writesize, FAL_SEC_SIZE, &retlen, buf);
 
+	if (ret < 0 && ret != -EUCLEAN)
+		printf("fal: NAND read row %u failed (%d)\n", row, ret);
+	else if (ret == -EUCLEAN && fal_dbg)
+		printf("fal: NAND read row %u: bitflips corrected\n", row);
 	return (ret < 0 && ret != -EUCLEAN) ? ret : 0;
 }
 
@@ -92,6 +98,9 @@ static int io_prog(void *ctx, ftl_u32 row, const ftl_u8 *page)
 	chip->write_buf(mtd, page, FTL_PAGE_SIZE);
 	chip->cmdfunc(mtd, NAND_CMD_PAGEPROG, -1, -1);
 	status = chip->waitfunc(mtd, chip);
+	if ((status & NAND_STATUS_FAIL) || fal_dbg)
+		printf("fal: prog row %u (blk %u page %u) status %#x%s\n", row, row / PAGES_PER_BLOCK, row % PAGES_PER_BLOCK,
+		       status, (status & NAND_STATUS_FAIL) ? " FAIL" : "");
 	return (status & NAND_STATUS_FAIL) ? -EIO : 0;
 }
 
@@ -106,6 +115,8 @@ static int io_erase(void *ctx, ftl_u32 blk)
 	chip->cmdfunc(mtd, NAND_CMD_ERASE1, -1, blk * PAGES_PER_BLOCK);
 	chip->cmdfunc(mtd, NAND_CMD_ERASE2, -1, -1);
 	status = chip->waitfunc(mtd, chip);
+	if ((status & NAND_STATUS_FAIL) || fal_dbg)
+		printf("fal: erase blk %u status %#x%s\n", blk, status, (status & NAND_STATUS_FAIL) ? " FAIL" : "");
 	return (status & NAND_STATUS_FAIL) ? -EIO : 0;
 }
 
@@ -170,6 +181,8 @@ static ulong fal_blk_write(struct udevice *dev, lbaint_t start, lbaint_t blkcnt,
 		printf("fal: mounted read-only (use 'fal rw')\n");
 		return 0;
 	}
+	if (fal_dbg)
+		printf("fal: blk write sector %llu x%llu\n", (u64)start, (u64)blkcnt);
 	for (i = 0; i < blkcnt; i++, src += FAL_SEC_SIZE) {
 		u32 l = start + i + FAL_VOL_OFFSET;
 		const u8 *p = src;
@@ -179,8 +192,10 @@ static ulong fal_blk_write(struct udevice *dev, lbaint_t start, lbaint_t blkcnt,
 			memcpy(tmp + 82, "TFAT32", 6);
 			p = tmp;
 		}
-		if (ftl_write(fal, l, p)) {
-			printf("fal: write of sector %llu failed\n", (u64)(start + i));
+		int wr = ftl_write(fal, l, p);
+
+		if (wr) {
+			printf("fal: write of sector %llu (L %u) failed: %d\n", (u64)(start + i), l, wr);
 			return i;
 		}
 	}
@@ -324,6 +339,10 @@ static int do_fal(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 			return CMD_RET_FAILURE;
 		return CMD_RET_SUCCESS;
 	}
+	if (argc == 3 && !strcmp(argv[1], "debug")) {
+		fal_dbg = simple_strtoul(argv[2], NULL, 0);
+		return CMD_RET_SUCCESS;
+	}
 	if (argc == 2 && !strcmp(argv[1], "status")) {
 		printf("fal: %s\n", !fal ? "not mounted" : fal_writable ? "mounted read-write" : "mounted read-only");
 		return CMD_RET_SUCCESS;
@@ -349,5 +368,6 @@ U_BOOT_CMD(fal, 5, 0, do_fal,
 	   "scan [<b0> <b1>]  - mount read-only, register 'fal 0' (fatls/fatload)\n"
 	   "fal rw [<b0> <b1>] - mount read-write (marks stale copies like WinCE), enables writes (fatwrite)\n"
 	   "fal put <addr> <len> <path> - crash-safe file replace (temporary name, then rename)\n"
+	   "fal debug <0|1>   - trace block writes and NAND programs\n"
 	   "fal status         - not mounted / mounted read-only / mounted read-write\n"
 	   "fal sector <L>     - physical location of FAL sector L");
