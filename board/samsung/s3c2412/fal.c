@@ -23,6 +23,7 @@
 #include <fat.h>
 #include <log.h>
 #include <malloc.h>
+#include <u-boot/crc.h>
 #include <nand.h>
 #include <part.h>
 #include <stdio.h>
@@ -159,8 +160,11 @@ static ulong fal_blk_read(struct udevice *dev, lbaint_t start, lbaint_t blkcnt, 
 
 	for (i = 0; i < blkcnt; i++, dst += FAL_SEC_SIZE) {
 		u32 l = start + i + FAL_VOL_OFFSET;
+		int rd = ftl_read(fal, l, dst);
 
-		if (ftl_read(fal, l, dst)) {
+		if (fal_dbg)
+			printf("fal: rd %llu ret %d crc %08x\n", (u64)(start + i), rd, crc32(0, dst, FAL_SEC_SIZE));
+		if (rd) {
 			printf("fal: read of sector %llu failed\n", (u64)(start + i));
 			return i;
 		}
@@ -193,6 +197,9 @@ static ulong fal_blk_write(struct udevice *dev, lbaint_t start, lbaint_t blkcnt,
 			p = tmp;
 		}
 		int wr = ftl_write(fal, l, p);
+
+		if (fal_dbg)
+			printf("fal: wr %llu ret %d crc %08x\n", (u64)(start + i), wr, crc32(0, p, FAL_SEC_SIZE));
 
 		if (wr) {
 			printf("fal: write of sector %llu (L %u) failed: %d\n", (u64)(start + i), l, wr);
