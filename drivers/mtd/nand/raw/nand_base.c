@@ -492,6 +492,8 @@ static int nand_check_wp(struct mtd_info *mtd)
 	if (ret)
 		return ret;
 
+	if (!(status & NAND_STATUS_WP))
+		printf("DBG nand_check_wp: status %#x -> protected\n", status);
 	return status & NAND_STATUS_WP ? 0 : 1;
 }
 
@@ -1266,8 +1268,10 @@ int nand_prog_page_end_op(struct nand_chip *chip)
 	chip->cmdfunc(mtd, NAND_CMD_PAGEPROG, -1, -1);
 
 	status = chip->waitfunc(mtd, chip);
-	if (status & NAND_STATUS_FAIL)
+	if (status & NAND_STATUS_FAIL) {
+		printf("DBG nand_prog_page_end_op: status %#x FAIL\n", status);
 		return -EIO;
+	}
 
 	return 0;
 }
@@ -3107,8 +3111,10 @@ static int nand_write_page(struct mtd_info *mtd, struct nand_chip *chip,
 
 	if (nand_standard_page_accessors(&chip->ecc)) {
 		status = nand_prog_page_begin_op(chip, page, 0, NULL, 0);
-		if (status)
+		if (status) {
+			printf("DBG nand_write_page: begin_op %d\n", status);
 			return status;
+		}
 	}
 
 	if (unlikely(raw))
@@ -3121,8 +3127,10 @@ static int nand_write_page(struct mtd_info *mtd, struct nand_chip *chip,
 		status = chip->ecc.write_page(mtd, chip, buf, oob_required,
 					      page);
 
-	if (status < 0)
+	if (status < 0) {
+		printf("DBG nand_write_page: ecc.write_page%s %d\n", raw ? "_raw" : "", status);
 		return status;
+	}
 
 	if (nand_standard_page_accessors(&chip->ecc))
 		return nand_prog_page_end_op(chip);
@@ -3229,6 +3237,7 @@ static int nand_do_write_ops(struct mtd_info *mtd, loff_t to,
 
 	/* Check, if it is write protected */
 	if (nand_check_wp(mtd)) {
+		printf("DBG nand_do_write_ops: write protected\n");
 		ret = -EIO;
 		goto err_out;
 	}
@@ -3285,8 +3294,10 @@ static int nand_do_write_ops(struct mtd_info *mtd, loff_t to,
 		ret = chip->write_page(mtd, chip, column, bytes, wbuf,
 					oob_required, page,
 					(ops->mode == MTD_OPS_RAW));
-		if (ret)
+		if (ret) {
+			printf("DBG nand_do_write_ops: write_page %d at page %d\n", ret, page);
 			break;
+		}
 
 		writelen -= bytes;
 		if (!writelen)
