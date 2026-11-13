@@ -436,6 +436,36 @@ static int do_chain(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[
 	return CMD_RET_FAILURE;
 }
 
+/*
+ * chainz <addr> [machid]: start a Linux zImage (or any ARM image that wants r0=0, r1=machine type, r2=0) with exactly the hand-over sequence of
+ * `chain` (proven on the board): quiesce, gadget off, 1.5 s for the host, cleanup, jump. `bootz` hands over without the gadget stop and the
+ * delays, and the board switched itself off at once (also with a one-instruction image), so Linux is started through this path instead.
+ */
+static int do_chainz(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
+{
+	ulong addr, machid = 1022;			/* MACH_TYPE_SMDK2413, as bi_arch_number */
+
+	if (argc < 2 || argc > 3)
+		return CMD_RET_USAGE;
+	addr = hextoul(argv[1], NULL);
+	if (argc == 3)
+		machid = hextoul(argv[2], NULL);
+	printf("chainz: stopping USB, starting 0x%lx (r1 = %lu)\n", addr, machid);
+	flush_dcache_all();
+	mdelay(200);			/* let the message out */
+	board_quiesce_devices();	/* cyclic keys + watchdog off */
+	g_dnl_unregister();		/* gadget stop: D+ pull-up off, UDC reset */
+	g_dnl_clear_detach();
+	mdelay(1500);			/* the host must see the disconnect */
+	cleanup_before_linux();
+	((void (*)(int, int, uint))addr)(0, machid, 0);
+	return CMD_RET_FAILURE;
+}
+
+U_BOOT_CMD(chainz, 3, 0, do_chainz,
+	   "stop USB and start a Linux zImage in RAM (hand-over of chain)",
+	   "<addr> [machid] - zImage at <addr> (e.g. 0x30800000), machine type default 1022");
+
 U_BOOT_CMD(chain, 2, 0, do_chain,
 	   "stop USB and start an image in RAM",
 	   "<addr> - e.g. chain 0x31000000 for u-boot-ram.bin loaded with loady");
