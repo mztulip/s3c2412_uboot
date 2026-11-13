@@ -40,6 +40,9 @@ void ftl_close(struct ftl *f);
 int ftl_read(struct ftl *f, ftl_u32 L, ftl_u8 *buf);
 /* write logical sector L; 0 on success, negative on error (-2 = volume full) */
 int ftl_write(struct ftl *f, ftl_u32 L, const ftl_u8 *buf);
+/* write buffer for one logical block of the block-mapped zone (see fal_ftl.c); wb_enable(f, 0) flushes. 0 on success */
+int ftl_wb_enable(struct ftl *f, int on);
+int ftl_flush(struct ftl *f);
 /* physical sector id (block * 64 + sector) of logical sector L, or -1 when unmapped */
 long ftl_phys(const struct ftl *f, ftl_u32 L);
 /* statistics: free/dirty/bad/hot blocks, mapped sectors */

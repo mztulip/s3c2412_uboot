@@ -315,7 +315,14 @@ static int fal_put(ulong addr, loff_t len, const char *path)
 	}
 	if (fs_set_blk_dev("fal", "0:0", FS_TYPE_FAT))
 		return -ENODEV;
+	/*
+	 * Write buffer on while the data is written: clusters are 4 KiB, and an overwritten, already mapped sector costs a whole block
+	 * copy without it (a 9.6 MB file burnt ~2200 free blocks, 480 s). The file is invisible until the rename; flushed before it.
+	 */
+	ftl_wb_enable(fal, 1);
 	ret = fs_write(tmp, addr, 0, len, &act);
+	if (ftl_wb_enable(fal, 0) && !ret)
+		ret = -EIO;
 	if (ret || act != len) {
 		printf("fal: writing %s failed (%d, %lld of %lld bytes)\n", tmp, ret, act, len);
 		return ret ? ret : -EIO;

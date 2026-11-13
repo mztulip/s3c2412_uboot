@@ -42,6 +42,10 @@ struct ftl {
 	ftl_u32 nfreeb;
 	ftl_u32 *smarks, nsmarks, capsmarks;	/* old copies of hot sectors (blk*64+s) */
 	ftl_u32 *bmarks, nbmarks, capbmarks;	/* old data blocks */
+	int wb_on;			/* write buffer for one logical block of the block-mapped zone (see ftl_wb_enable) */
+	ftl_u32 wb_lb;			/* logical block held in the buffer, NOBLK = empty */
+	ftl_u64 wb_mask;		/* sectors (index in the block) present in wb_buf */
+	ftl_u8 *wb_buf;			/* FTL_SPB * 4096 B */
 };
 
 /* ---- BCH(8 x 512 B, t=4) parity, bit-exact with emulator/mlcecc.py --------------------------------- */
@@ -473,6 +477,7 @@ struct ftl *ftl_open(const struct ftl_io *io, ftl_u32 first, ftl_u32 last, ftl_u
 	f->last = last;
 	f->nL = sectors;
 	f->hot_open = NOBLK;
+	f->wb_lb = NOBLK;
 	f->kind = malloc(last + 1);
 	f->nfree = malloc(last + 1);
 	f->blkmap = malloc(((sectors >> 6) + 2) * sizeof(ftl_u32));
@@ -507,6 +512,7 @@ void ftl_close(struct ftl *f)
 	free(f->l2p);
 	free(f->smarks);
 	free(f->bmarks);
+	free(f->wb_buf);
 	free(f);
 }
 
@@ -530,11 +536,15 @@ long ftl_phys(const struct ftl *f, ftl_u32 L)
 	return L < f->nL && f->l2p[L] ? (long)f->l2p[L] - 1 : -1;
 }
 
+int ftl_flush(struct ftl *f);
+
 int ftl_read(struct ftl *f, ftl_u32 L, ftl_u8 *buf)
 {
 	ftl_u32 id;
 
 	if (L >= f->nL)
+		return -1;
+	if (f->wb_lb != NOBLK && ftl_flush(f))
 		return -1;
 	id = f->l2p[L];
 	if (!id) {
@@ -789,7 +799,7 @@ static int hot_put(struct ftl *f, ftl_u32 L, const ftl_u8 *data, int allow_gc)
 }
 
 /* ---- block-mapped zone ------------------------------------------------------------------------------------- */
-static int rewrite_block(struct ftl *f, ftl_u32 lb, ftl_u32 ob, ftl_u32 L, const ftl_u8 *data)
+static int rewrite_block(struct ftl *f, ftl_u32 lb, ftl_u32 ob, int nr, const ftl_u32 *RL, const ftl_u8 *const *RD)
 {
 	ftl_u32 Ls[FTL_SPB + 3], n = 0, i, j, nb;
 	ftl_u8 *buf, *cur;
@@ -825,12 +835,14 @@ static int rewrite_block(struct ftl *f, ftl_u32 lb, ftl_u32 ob, ftl_u32 L, const
 			goto out;
 		}
 	}
-	for (j = 0; j < n; j++)
-		if (Ls[j] == L)
-			break;
-	if (j == n)
-		Ls[n++] = L;
-	memcpy(buf + j * 4096, data, 4096);
+	for (i = 0; i < (ftl_u32)nr; i++) {		/* replaced / new sectors */
+		for (j = 0; j < n; j++)
+			if (Ls[j] == RL[i])
+				break;
+		if (j == n)
+			Ls[n++] = RL[i];
+		memcpy(buf + j * 4096, RD[i], 4096);
+	}
 	for (s = 0; n < 3; s++) {			/* sector 2 must exist: it carries the completion */
 		ftl_u32 Lx = lb * FTL_SPB + s;
 
@@ -934,12 +946,106 @@ static int data_put(struct ftl *f, ftl_u32 L, const ftl_u8 *data)
 		f->l2p[L] = ob * FTL_SPB + nf + 1;
 		return 0;
 	}
-	return rewrite_block(f, lb, ob, L, data);
+	return rewrite_block(f, lb, ob, 1, &L, &data);
+}
+
+/*
+ * Write buffer for the block-mapped zone. Without it every overwritten, already mapped sector costs a whole block copy (128 page
+ * programs, the old block turns dirty): a 9.6 MB file over formerly used clusters burnt ~2200 free blocks and 480 s on the board.
+ * With the buffer on, consecutive writes to one logical block are collected and written by ONE flush (a copy-on-write of the block, or
+ * plain appends when the block has room). Only for operations that stay invisible until a later commit (fal put: the file appears with
+ * the final rename). The buffer is flushed before any read, when another logical block is written, and by ftl_wb_enable(f, 0).
+ * Mirror of FalWriter.flush / _wb_put in tools/fal_model.py.
+ */
+int ftl_flush(struct ftl *f)
+{
+	ftl_u32 lb = f->wb_lb, ob, RL[FTL_SPB], n = 0, i;
+	const ftl_u8 *RD[FTL_SPB];
+	int err = 0, nf, r = 0, any = 0;
+
+	if (lb == NOBLK)
+		return 0;
+	f->wb_lb = NOBLK;
+	for (i = 0; i < FTL_SPB; i++)
+		if (f->wb_mask & (1ULL << i)) {
+			RL[n] = lb * FTL_SPB + i;
+			RD[n] = f->wb_buf + i * 4096;
+			n++;
+		}
+	f->wb_mask = 0;
+	if (!n)
+		return 0;
+	ob = f->blkmap[lb];
+	if (ob == NOBLK) {
+		ftl_u32 nb = alloc_block(f, NOBLK, &err);
+
+		if (nb == NOBLK)
+			return err ? err : -2;
+		for (i = 0; i < n; i++) {
+			if (append_sector(f, nb, i, RL[i], RD[i]))
+				return -1;
+			f->l2p[RL[i]] = nb * FTL_SPB + i + 1;
+		}
+		f->kind[nb] = K_DATA;
+		f->nfree[nb] = (ftl_u8)n;
+		f->blkmap[lb] = nb;
+		return 0;
+	}
+	nf = nfree_of(f, ob);
+	if (nf < 0)
+		return -1;
+	for (i = 0; i < n; i++)
+		if (f->l2p[RL[i]] && (f->l2p[RL[i]] - 1) / FTL_SPB == ob)
+			any = 1;
+	if (!any && nf + (int)n <= FTL_SPB) {
+		for (i = 0; i < n; i++) {
+			if (append_sector(f, ob, nf + i, RL[i], RD[i]))
+				return -1;
+			f->l2p[RL[i]] = ob * FTL_SPB + nf + i + 1;
+		}
+		f->nfree[ob] = (ftl_u8)(nf + n);
+		return 0;
+	}
+	r = rewrite_block(f, lb, ob, (int)n, RL, RD);
+	return r;
+}
+
+int ftl_wb_enable(struct ftl *f, int on)
+{
+	int r = 0;
+
+	if (!on)
+		r = ftl_flush(f);
+	f->wb_on = on;
+	return r;
+}
+
+static int wb_put(struct ftl *f, ftl_u32 L, const ftl_u8 *data)
+{
+	ftl_u32 lb = L / FTL_SPB;
+	int r;
+
+	if (f->wb_lb != NOBLK && f->wb_lb != lb) {
+		r = ftl_flush(f);
+		if (r)
+			return r;
+	}
+	if (!f->wb_buf) {
+		f->wb_buf = malloc(FTL_SPB * 4096);
+		if (!f->wb_buf)
+			return -1;
+	}
+	f->wb_lb = lb;
+	memcpy(f->wb_buf + (L % FTL_SPB) * 4096, data, 4096);
+	f->wb_mask |= 1ULL << (L % FTL_SPB);
+	return 0;
 }
 
 int ftl_write(struct ftl *f, ftl_u32 L, const ftl_u8 *buf)
 {
 	if (L < 2 || L >= f->nL)
 		return -1;
-	return L < FTL_HOT ? hot_put(f, L, buf, 1) : data_put(f, L, buf);
+	if (L < FTL_HOT)
+		return hot_put(f, L, buf, 1);
+	return f->wb_on ? wb_put(f, L, buf) : data_put(f, L, buf);
 }
