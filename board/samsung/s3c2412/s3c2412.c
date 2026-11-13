@@ -65,7 +65,7 @@ int dram_init_banksize(void)
 #ifdef CONFIG_DISPLAY_BOARDINFO
 int checkboard(void)
 {
-	printf("Board: Samsung S3C2412 (ARM926EJ-S)\n");
+	printf("Board: lark35_s3c2412 (Samsung S3C2412, ARM926EJ-S)\n");
 	printf("Clocks: FCLK=%ld MHz, HCLK=%ld MHz, PCLK=%ld MHz\n",
 	       get_FCLK() / 1000000, get_HCLK() / 1000000, get_PCLK() / 1000000);
 	return 0;
