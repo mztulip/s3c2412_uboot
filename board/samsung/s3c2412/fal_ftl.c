@@ -733,6 +733,34 @@ out:
 }
 
 /* ---- sector-mapped zone ------------------------------------------------------------------------------------ */
+/*
+ * Erase the dirty blocks below the lowest free block, so that a new hot block is the lowest usable block.
+ * Duplicates of a hot sector are resolved by the scan (ours and WinCE's) in favour of the HIGHER block. WinCE erases dirty
+ * blocks and opens its hot blocks low; a hot block of ours left above them (2026-11-13: block 3390 after the free pool was
+ * burnt, WinCE then wrote at 647..662) wins over WinCE's newer copies whenever WinCE is cut off before it invalidates the
+ * old copy, and the FAT and directories travel back in time (msd_inicjalizacja.md). Same order as tools/fal_model.py.
+ */
+static void reclaim_low(struct ftl *f)
+{
+	ftl_u32 b, lowest = f->last + 1;
+
+	for (b = f->first; b <= f->last; b++)
+		if (f->kind[b] == K_FREE) {
+			lowest = b;
+			break;
+		}
+	for (b = f->first; b < lowest; b++) {
+		if (f->kind[b] != K_DIRTY || b == f->hot_open)
+			continue;
+		f->kind[b] = K_FREE;
+		f->nfreeb++;
+		if (f->io.erase(f->io.ctx, b))
+			mark_bad(f, b);
+		else
+			f->nfree[b] = 0xFF;
+	}
+}
+
 static int hot_next(struct ftl *f, int allow_gc, ftl_u32 *blk, int *s)
 {
 	int nf = f->hot_open != NOBLK ? nfree_of(f, f->hot_open) : FTL_SPB;
@@ -742,6 +770,8 @@ static int hot_next(struct ftl *f, int allow_gc, ftl_u32 *blk, int *s)
 	if (f->hot_open == NOBLK || nf >= FTL_SPB) {
 		ftl_u32 b;
 		int err = 0;
+
+		reclaim_low(f);
 
 		if (allow_gc) {
 			b = alloc_block(f, NOBLK, &err);
