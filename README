@@ -1,7 +1,39 @@
- # SPDX-License-Identifier: GPL-2.0+
+# SPDX-License-Identifier: GPL-2.0+
 #
 # (C) Copyright 2000 - 2013
 # Wolfgang Denk, DENX Software Engineering, wd@denx.de.
+
+Samsung S3C2412 U-Boot Port (Lark FreeBird / lark35_s3c2412):
+=============================================================
+
+This repository is a port of modern U-Boot (based on v2027.01-rc1) to the
+Samsung S3C2412 SoC, targeting the Lark FreeBird (lark35_s3c2412) board.
+All port changes live on the `s3c2412` branch.
+
+What it contains:
+- SoC and board support (`arch/arm/mach-s3c24xx/`, `board/samsung/s3c2412/`,
+  `configs/s3c2412_defconfig`, `include/configs/s3c2412.h`).
+- Boot targets: standalone Steppingstone SPL (`s3c2412-spl.bin`) for raw NAND
+  boot and RAM trampoline image (`u-boot-ram.bin`).
+- NAND controller driver (`s3c2410_nand`) with S3C2412 hardware 4-bit MLC ECC
+  (Mesada layout), NFCONT soft-lock clearing, zone guard, and safe write path.
+- WinCE NANDFlash (Mesada FAL) FTL support: `fal scan` / `fal status` / `fal rw`
+  / `fal put` / `fal debug` and block device `fal 0` (e.g. `fatls fal 0:0`).
+- USB Device Controller (UDC) gadget driver with CDC ACM serial console
+  (GPC7 D+ pull-up control), plus vendor bulk commands (`fbdump`, `rxbin`,
+  `fbwrite`).
+- LCD console on the inherited framebuffer, FreeBird button input, watchdog
+  handling, `poweroff`, and `reset` via SLEEP + RTC alarm wake-up.
+- RAM and Linux boot helpers: `chain <addr>` (shuts down USB gadget before
+  jumping) and `chainz` (Linux zImage hand-over with machine type 1022 /
+  SMDK2413).
+
+Quick build:
+    make s3c2412_defconfig
+    make CROSS_COMPILE=arm-linux-gnueabi-
+
+Upstream U-Boot documentation follows below.
+
 
 Summary:
 ========
