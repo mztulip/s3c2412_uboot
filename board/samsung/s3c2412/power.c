@@ -395,6 +395,10 @@ static void freebird_soft_reboot_2413boot(void)
 	g_dnl_clear_detach();
 	mdelay(500);			/* let host see USB disconnect */
 	wdt_stop();
+	clrbits_le32(LCDCON1, 1);		/* LCD off so 2413Boot inits it cleanly */
+	writel(0, (void __iomem *)(S3C2412_PWM_BASE + 0x08));	/* TCON = 0: stop PWM timers */
+	writel(0xf3, (void __iomem *)(S3C2412_NAND_BASE + NFCONT_OFFSET));
+	writel(0, (void __iomem *)(S3C2412_NAND_BASE + NFSTAT_OFFSET));
 	setbits_le32(GPIO(GPGDAT_OFFSET), 1 << 11);
 	clrsetbits_le32(GPIO(GPGCON_OFFSET), 3 << 22, 1 << 22);
 	writel(0, GPIO(GSTATUS2_OFFSET));
@@ -404,6 +408,16 @@ static void freebird_soft_reboot_2413boot(void)
 	writel(0xffffffff, INTC(INTPND_OFFSET));
 	cleanup_before_linux();
 	memcpy((void *)0x30000000, stage, 128 * 2048);
+	/* Restore 2413Boot's exception vectors in Steppingstone SRAM at PA 0x0 */
+	{
+		volatile u32 *vec = (volatile u32 *)0x00000000;
+		const u32 *src = (const u32 *)stage;
+		int w;
+
+		asm volatile("" : "+r"(vec));
+		for (w = 0; w < 16; w++)
+			vec[w] = src[w];
+	}
 	asm volatile("mcr p15, 0, %0, c7, c10, 4\n"
 		     "bx %1" : : "r"(0), "r"(0x30000198UL) : "memory");
 	for (;;)
