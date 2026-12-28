@@ -470,11 +470,14 @@ void board_quiesce_devices(void)
 	wdt_stop();
 }
 
+extern int freebird_touch_init(void);
+
 int board_late_init(void)
 {
 	keys_init();
 	wdt_start();
 	cyclic_register(&keys_cyclic, keys_poll, POLL_MS * 1000, "freebird_keys");
+	freebird_touch_init();
 	return 0;
 }
 
