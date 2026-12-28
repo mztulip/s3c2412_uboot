@@ -34,6 +34,10 @@
 #include <cyclic.h>
 #include <env.h>
 #include <g_dnl.h>
+#include <nand.h>
+#include <linux/mtd/mtd.h>
+#include <linux/mtd/rawnand.h>
+#include <string.h>
 #include <asm/u-boot-arm.h>
 #include <init.h>
 #include <stdio.h>
@@ -227,23 +231,37 @@ static void __noreturn freebird_sleep(const char *why, bool reboot)
 
 	/* Display, RTC and ADC down, as OEMPowerOff does */
 	clrbits_le32(LCDCON1, 1);
+	setbits_le32(CLKPWR(CLKCON_OFFSET), 1 << 23);	/* PCLK -> RTC */
 	if (reboot) {
 		/*
 		 * A plain SoC reset clears the GPIOs, GPG11 (power hold) included, and the
 		 * board powers itself off. SLEEP keeps GPG11 (GPGSLPCON), so wake up from an
 		 * RTC alarm 2 s ahead: the chip restarts like a power key wake-up.
+		 *
+		 * Per S3C2413 UM 16-5 (and Linux rtc-s3c.c / WinCE OEMSetAlarmTime):
+		 *  - all RTC registers must be accessed bytewise (readb/writeb),
+		 *  - RTCCON.RTCEN (bit 0) must be cleared to 0 before entering SLEEP
+		 *    (the alarm comparator and PMWKUP stay active with RTCEN = 0).
 		 */
-		u32 sec, bcd, n;
+		u8 bcd;
+		u32 sec, n;
 
-		setbits_le32(RTCCON, 1);
-		bcd = readl(BCDSEC) & 0x7f;
-		sec = (bcd >> 4) * 10 + (bcd & 15);
+		writeb(1, RTCCON);		/* RTCEN = 1, clear CLKRST/CNTSEL/CLKSEL */
+		bcd = readb(BCDSEC) & 0x7f;
+		if ((bcd >> 4) > 5 || (bcd & 0xf) > 9) {
+			writeb(0, BCDSEC);
+			sec = 0;
+		} else {
+			sec = (bcd >> 4) * 10 + (bcd & 0xf);
+		}
 		n = (sec + 2) % 60;
-		writel(0, RTCALM);
-		writel(((n / 10) << 4) | (n % 10), ALMSEC);
-		writel(0x41, RTCALM);		/* global + second alarm */
+		writeb(0, RTCALM);
+		writeb(((n / 10) << 4) | (n % 10), ALMSEC);
+		writeb(0x41, RTCALM);		/* ALMEN + SECEN */
+		writeb(0, RTCCON);		/* RTCEN = 0 before SLEEP */
 	} else {
-		writel(0, RTCCON);
+		writeb(0, RTCALM);
+		writeb(0, RTCCON);
 	}
 	setbits_le32(ADCCON, 4);
 
@@ -278,15 +296,19 @@ static void __noreturn freebird_sleep(const char *why, bool reboot)
 	writel(0xa00c, GPIO(EXTINT1));		/* EINT8 rising edge, filter */
 
 	clrbits_le32(GPIO(EINTMASK_OFFSET), 1 << 8);
+	writel(0xffffffff, INTC(INTMSK_OFFSET));
 	writel(0xffffffff, GPIO(EINTPEND_OFFSET));
 	writel(0xffffffff, INTC(SRCPND_OFFSET));
 	writel(0xffffffff, INTC(INTPND_OFFSET));
 
-	/* STANDBYWFI = SLEEP, RTC wake-up masked (reboot: unmasked), then wait for interrupt */
-	if (reboot)
-		clrbits_le32(INTC(INTMSK_OFFSET), 1 << 30);	/* INT_RTC */
+	/*
+	 * STANDBYWFI = SLEEP, RTC wake-up masked (reboot: unmasked via PWRCFG[8]=0).
+	 * Wake-up from SLEEP uses PMWKUP directly, not INTC, so keep INTMSK masked
+	 * to avoid aborting WFI. Drain the write buffer before WFI (as Linux sleep.S).
+	 */
 	writel(reboot ? 0x2c0 : 0x3c0, CLKPWR(PWRCFG_OFFSET));
-	asm volatile("mcr p15, 0, %0, c7, c0, 4" : : "r" (0) : "memory");
+	asm volatile("mcr p15, 0, %0, c7, c10, 4\n"
+		     "mcr p15, 0, %0, c7, c0, 4" : : "r" (0) : "memory");
 
 	/* Still here: the key bounced and woke us up at once */
 	freebird_hw_reset();
@@ -299,9 +321,81 @@ static void __noreturn freebird_power_off(const char *why)
 	freebird_sleep(why, false);
 }
 
+/*
+ * Soft reboot without dropping GPG11 (power hold):
+ * Hardware resets (SWRSTCON / WDT) reset all GPIOs to inputs and the FreeBird
+ * power-hold circuit cuts battery power; SLEEP+RTC alarm also does not wake
+ * this board. Instead, read the first 4 KiB (Steppingstone) from NAND block 0
+ * into SRAM at 0x00000000, tear down USB/WDT/caches/MMU, clear GSTATUS2/3, and
+ * jump to 0x00000000. 2413Boot sees pc < 0x01000000 and GSTATUS2 == 0, copies
+ * itself from NAND block 0 to 0x30000000, and cold-boots WinCE while GPG11
+ * stays high throughout.
+ */
+void board_quiesce_devices(void);
+
+static void freebird_soft_reboot_steppingstone(void)
+{
+	static u8 sstone[4096];
+	struct mtd_info *mtd = get_nand_dev_by_index(0);
+	struct nand_chip *chip;
+	u32 word0;
+
+	if (!mtd || mtd->writesize != 2048)
+		return;
+
+	chip = mtd_to_nand(mtd);
+	chip->select_chip(mtd, 0);
+	chip->cmdfunc(mtd, NAND_CMD_READ0, 0, 0);
+	chip->read_buf(mtd, sstone, 4);
+	memcpy(&word0, sstone, sizeof(word0));
+	if ((word0 & 0x0f000000) != 0x0a000000) {
+		chip->select_chip(mtd, -1);
+		return;
+	}
+	chip->read_buf(mtd, sstone + 4, 2048 - 4);
+	chip->cmdfunc(mtd, NAND_CMD_READ0, 0, 1);
+	chip->read_buf(mtd, sstone + 2048, 2048);
+	chip->select_chip(mtd, -1);
+
+	printf("\nReboot via Steppingstone (0x00000000, vec=0x%08x)\n", word0);
+	flush_dcache_all();
+	mdelay(100);
+	board_quiesce_devices();
+	g_dnl_unregister();
+	g_dnl_clear_detach();
+	mdelay(500);			/* let host see USB disconnect */
+	wdt_stop();
+	writel(0, GPIO(GSTATUS2_OFFSET));
+	writel(0, GPIO(GSTATUS3_OFFSET));
+	writel(0xffffffff, INTC(INTMSK_OFFSET));
+	writel(0xffffffff, INTC(SRCPND_OFFSET));
+	writel(0xffffffff, INTC(INTPND_OFFSET));
+	cleanup_before_linux();
+	/*
+	 * Copy into Steppingstone SRAM at PA 0x00000000 and jump there.
+	 * Hide the zero address from GCC so -fdelete-null-pointer-checks
+	 * and memcpy's nonnull attribute cannot optimize it away.
+	 */
+	{
+		volatile u32 *dst = (volatile u32 *)0x00000000;
+		const u32 *src = (const u32 *)sstone;
+		ulong entry = 0;
+		int w;
+
+		asm volatile("" : "+r"(dst));
+		for (w = 0; w < 4096 / 4; w++)
+			dst[w] = src[w];
+		asm volatile("mcr p15, 0, %0, c7, c10, 4\n"
+			     "bx %1" : : "r"(0), "r"(entry) : "memory");
+	}
+	for (;;)
+		;
+}
+
 /* Called by reset_cpu() */
 void __noreturn freebird_reboot(void)
 {
+	freebird_soft_reboot_steppingstone();
 	freebird_sleep("reset", true);
 }
 
@@ -386,6 +480,64 @@ static int do_fbwdt(struct cmd_tbl *cmdtp, int flag, int argc,
 		getchar();
 		cyclic_register(&keys_cyclic, keys_poll, POLL_MS * 1000,
 				"freebird_keys");
+	} else if (!strcmp(argv[1], "rtc")) {
+		u32 clkcon, sec, n, pnd;
+		u8 b0, b1, alm;
+
+		clkcon = readl(CLKPWR(CLKCON_OFFSET));
+		setbits_le32(CLKPWR(CLKCON_OFFSET), 1 << 23);
+		writeb(1, RTCCON);
+		b0 = readb(BCDSEC) & 0x7f;
+		mdelay(1500);
+		wdt_kick();
+		b1 = readb(BCDSEC) & 0x7f;
+		printf("CLKCON=0x%08x (bit23=%u) BCDSEC: 0x%02x -> 0x%02x (%s)\n",
+		       clkcon, (clkcon >> 23) & 1, b0, b1,
+		       b0 != b1 ? "ticking" : "STUCK");
+
+		sec = ((b1 >> 4) <= 5 && (b1 & 0xf) <= 9)
+		      ? (b1 >> 4) * 10 + (b1 & 0xf) : 0;
+		n = (sec + 2) % 60;
+		alm = ((n / 10) << 4) | (n % 10);
+		writeb(0, RTCALM);
+		writeb(alm, ALMSEC);
+		writel(1 << 30, INTC(SRCPND_OFFSET));
+		writeb(0x41, RTCALM);
+		writeb(0, RTCCON);
+		mdelay(3000);
+		wdt_kick();
+		pnd = readl(INTC(SRCPND_OFFSET));
+		printf("ALMSEC=0x%02x RTCALM=0x%02x -> SRCPND=0x%08x (INT_RTC=%u)\n",
+		       readb(ALMSEC), readb(RTCALM), pnd, (pnd >> 30) & 1);
+		writeb(0, RTCALM);
+		writel(1 << 30, INTC(SRCPND_OFFSET));
+	} else if (!strcmp(argv[1], "swrst")) {
+		printf("Testing SWRSTCON (GSTATUS2/3=0, CLKSRC=0 + delay, SWRSTCON)...\n");
+		flush_dcache_all();
+		mdelay(100);
+		wdt_stop();
+		writel(0, GPIO(GSTATUS2_OFFSET));
+		writel(0, GPIO(GSTATUS3_OFFSET));
+		writel(0, CLKPWR(CLKSRC_OFFSET));
+		for (volatile int i = 0; i < 100000; i++)
+			;
+		writel(S3C2412_SWRST_VAL, CLKPWR(SWRSTCON_OFFSET));
+		for (;;)
+			;
+	} else if (!strcmp(argv[1], "wdt")) {
+		printf("Testing WDT reset (GSTATUS2/3=0, CLKSRC=0 + delay, WTCON=0x8021)...\n");
+		flush_dcache_all();
+		mdelay(100);
+		writel(0, GPIO(GSTATUS2_OFFSET));
+		writel(0, GPIO(GSTATUS3_OFFSET));
+		writel(0, CLKPWR(CLKSRC_OFFSET));
+		for (volatile int i = 0; i < 100000; i++)
+			;
+		writel(0, WDT(WTDAT));
+		writel(5, WDT(WTCNT));
+		writel(0x8021, WDT(WTCON));
+		for (;;)
+			;
 	} else {
 		return CMD_RET_USAGE;
 	}
@@ -394,10 +546,13 @@ static int do_fbwdt(struct cmd_tbl *cmdtp, int flag, int argc,
 
 U_BOOT_CMD(fbwdt, 2, 0, do_fbwdt,
 	   "FreeBird watchdog and keys",
-	   "off  - stop the watchdog\n"
-	   "fbwdt on   - start it again (" __stringify(WDT_TIMEOUT_S) " s)\n"
-	   "fbwdt hang - hang on purpose to test the watchdog\n"
-	   "fbwdt keys - print key scan codes (for the menukey variable)");
+	   "off   - stop the watchdog\n"
+	   "fbwdt on    - start it again (" __stringify(WDT_TIMEOUT_S) " s)\n"
+	   "fbwdt hang  - hang on purpose to test the watchdog\n"
+	   "fbwdt keys  - print key scan codes (for the menukey variable)\n"
+	   "fbwdt rtc   - test RTC clock ticking and 2 s alarm interrupt\n"
+	   "fbwdt swrst - test direct SWRSTCON reset (with CLKSRC=0 delay)\n"
+	   "fbwdt wdt   - test direct WDT reset (with CLKSRC=0 delay)");
 
 /*
  * "chain <addr>": start another image (a new U-Boot loaded with loady, u-boot-ram.bin at 0x31000000) after
