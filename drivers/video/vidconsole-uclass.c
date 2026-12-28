@@ -471,6 +471,10 @@ static int vidconsole_output_glyph(struct udevice *dev, int ch)
 	return 0;
 }
 
+__weak void board_vidconsole_putc_hook(char ch)
+{
+}
+
 int vidconsole_put_char(struct udevice *dev, char ch)
 {
 	struct vidconsole_priv *priv = dev_get_uclass_priv(dev);
@@ -480,6 +484,9 @@ int vidconsole_put_char(struct udevice *dev, char ch)
 		vidconsole_escape_char(dev, ch);
 		return 0;
 	}
+
+	if (ch != '\x1b')
+		board_vidconsole_putc_hook(ch);
 
 	switch (ch) {
 	case '\x1b':

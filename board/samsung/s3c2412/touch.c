@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0+
 /*
  * S3C2412 4-wire resistive touchscreen driver + on-screen keyboard (OSK)
- * for Lark FreeBird (320x240 RGB565 framebuffer).
+ * + console scrollback for Lark FreeBird (320x240 RGB565 framebuffer).
  *
  * Non-blocking at boot: UART2 and USB ACM start immediately and vidconsole
  * uses the full 320x240 display. Touch polling runs passively in
  * touchkbd_tstc() via CONSOLE_MUX. On the first touch:
  *  - if not yet calibrated (in RAM), runs a 4-point affine calibration
  *    (cancellable from UART/USB);
- *  - once calibrated, slides up a 320x112 on-screen QWERTY/SYM keyboard in
- *    the bottom half of the screen while keeping vidconsole active in the
- *    top 320x128 area.
+ *  - once calibrated, slides up a 320x104 on-screen QWERTY/SYM keyboard plus
+ *    a 16 px scroll toolbar (PGUP / PGDN / END / status) while keeping
+ *    vidconsole active in the top 320x120 (15-row) area.
+ *  - Users can scroll through the 256-line console history either via the
+ *    toolbar buttons or by dragging vertically on the console area.
  */
 
 #include <command.h>
@@ -68,13 +70,16 @@
 #define ADCDAT_UPDOWN		BIT(15)	/* 0 = stylus down, 1 = stylus up */
 #define ADCDAT_MASK		0x3ff
 
-/* ---- Screen & keyboard geometry (320x240 RGB565) ---- */
+/* ---- Screen, toolbar & keyboard geometry (320x240 RGB565) ---- */
 
 #define SCR_W			320
 #define SCR_H			240
-#define KBD_Y			128	/* top Y of keyboard (16 text rows above) */
-#define KBD_H			(SCR_H - KBD_Y)	/* 112 px = 4 rows * 28 px */
-#define KBD_ROW_H		28
+#define CON_H_KBD		120	/* 15 text rows (15 * 8 = 120 px) */
+#define BAR_Y			120	/* 16 px scroll toolbar (y=120..135) */
+#define BAR_H			16
+#define KBD_Y			136	/* 104 px keyboard (4 rows * 26 px) */
+#define KBD_H			(SCR_H - KBD_Y)
+#define KBD_ROW_H		26
 
 /* RGB565 colors */
 #define COL_BLACK		0x0000
@@ -84,12 +89,26 @@
 #define COL_YELLOW		0xFFE0
 #define COL_CYAN		0x07FF
 #define COL_BG			0x18E3	/* dark slate */
+#define COL_BAR_BG		0x10A2	/* very dark bar background */
+#define COL_BAR_BTN		0x2965	/* toolbar button */
 #define COL_KEY			0x39E7	/* medium gray */
 #define COL_KEY_SPEC		0x2965	/* darker gray for modifiers */
 #define COL_KEY_ENTER		0x1C64	/* dark green for ENTER */
 #define COL_KEY_PRESSED		0x24BE	/* bright blue highlight */
 #define COL_KEY_ACTIVE		0x03EF	/* teal for active SHF/123 */
 #define COL_BORDER		0x6B4D	/* light gray key border */
+
+/* ---- Console scrollback ring buffer (256 lines x 53 cols) ---- */
+
+#define SB_LINES		256
+#define SB_COLS			53	/* 320 / 6 = 53 chars */
+#define SB_PAGE_STEP		8	/* lines per PGUP / PGDN tap */
+
+static char sb_buf[SB_LINES][SB_COLS + 1];
+static int sb_head;		/* index of current active line (0..SB_LINES-1) */
+static int sb_count = 1;	/* total valid lines in buffer (1..SB_LINES) */
+static int sb_col;		/* current column in active line (0..SB_COLS) */
+static int sb_scroll;		/* lines scrolled up from live bottom (0 = live) */
 
 /* ---- Calibration state (RAM only) ---- */
 
@@ -149,6 +168,8 @@ static int pressed_key = -1;
 static bool pen_was_down;
 static bool ignore_until_up;
 static bool in_calibrate;
+static bool dragging_console;
+static int drag_last_y;
 static ulong last_poll_ms;
 
 static int orig_ysize;
@@ -159,6 +180,10 @@ static int orig_rows;
 static char kbd_fifo[KBD_FIFO_SIZE];
 static u8 kbd_head;
 static u8 kbd_tail;
+
+/* Forward declarations */
+static void sb_render(bool sync);
+static void bar_redraw(void);
 
 static void kbd_fifo_push(char c)
 {
@@ -413,6 +438,200 @@ static void fb_draw_crosshair(u16 *fb, int cx, int cy, u16 col, u16 center_col)
 	fb_fill_rect(fb, cx - 3, cy - 3, 7, 7, center_col);
 }
 
+/* ---- Console scrollback capture & rendering ---- */
+
+static void sb_newline(void)
+{
+	sb_head = (sb_head + 1) % SB_LINES;
+	sb_buf[sb_head][0] = '\0';
+	sb_col = 0;
+	if (sb_count < SB_LINES)
+		sb_count++;
+}
+
+static int sb_visible_rows(void)
+{
+	return kbd_visible ? (CON_H_KBD / 8) : (SCR_H / 8);
+}
+
+static int sb_max_scroll(void)
+{
+	int vis = sb_visible_rows();
+
+	return sb_count > vis ? (sb_count - vis) : 0;
+}
+
+static void sb_set_scroll(int new_scroll)
+{
+	int max_s = sb_max_scroll();
+
+	if (new_scroll < 0)
+		new_scroll = 0;
+	if (new_scroll > max_s)
+		new_scroll = max_s;
+	if (new_scroll == sb_scroll)
+		return;
+
+	sb_scroll = new_scroll;
+	sb_render(true);
+	if (kbd_visible)
+		bar_redraw();
+}
+
+/*
+ * Called from vidconsole_put_char() for every non-escape character printed
+ * to the video console. Records into the 256-line ring buffer and snaps
+ * back to live view if new output arrives while scrolled back.
+ */
+void board_vidconsole_putc_hook(char ch)
+{
+	if (sb_scroll > 0 && !in_calibrate) {
+		sb_scroll = 0;
+		sb_render(false);
+		if (kbd_visible)
+			bar_redraw();
+	}
+
+	switch (ch) {
+	case '\r':
+		sb_col = 0;
+		break;
+	case '\n':
+		sb_newline();
+		break;
+	case '\b':
+		if (sb_col > 0) {
+			sb_col--;
+			sb_buf[sb_head][sb_col] = ' ';
+		}
+		break;
+	case '\t': {
+		int next_tab = (sb_col + 8) & ~7;
+
+		if (next_tab > SB_COLS)
+			next_tab = SB_COLS;
+		while (sb_col < next_tab) {
+			sb_buf[sb_head][sb_col++] = ' ';
+			sb_buf[sb_head][sb_col] = '\0';
+		}
+		if (sb_col >= SB_COLS)
+			sb_newline();
+		break;
+	}
+	default:
+		if ((unsigned char)ch >= 0x20) {
+			if (sb_col >= SB_COLS)
+				sb_newline();
+			sb_buf[sb_head][sb_col++] = ch;
+			if (sb_buf[sb_head][sb_col] == '\0' || sb_col == SB_COLS)
+				sb_buf[sb_head][sb_col] = '\0';
+		}
+		break;
+	}
+}
+
+/* Render the visible console rows from the scrollback ring buffer */
+static void sb_render(bool sync)
+{
+	struct udevice *vid = NULL;
+	struct udevice *vc = get_vidconsole_dev();
+	u16 *fb = get_fb(&vid);
+	int vis = sb_visible_rows();
+	int area_h = vis * 8;
+	int bottom_age = sb_scroll;	/* 0 = sb_head, 1 = line before sb_head */
+	int top_age, row, age, idx;
+	int shown;
+
+	if (!fb || !vid)
+		return;
+
+	fb_fill_rect(fb, 0, 0, SCR_W, area_h, COL_BLACK);
+
+	shown = sb_count - bottom_age;
+	if (shown > vis)
+		shown = vis;
+	if (shown < 0)
+		shown = 0;
+
+	top_age = bottom_age + shown - 1;
+	for (row = 0; row < shown; row++) {
+		age = top_age - row;
+		idx = (sb_head - age + SB_LINES) % SB_LINES;
+		fb_draw_str(fb, 0, row * 8, sb_buf[idx], COL_WHITE, 1);
+	}
+
+	/* Keep vidconsole cursor synchronized when at live bottom */
+	if (vc && sb_scroll == 0) {
+		struct vidconsole_priv *vcp = dev_get_uclass_priv(vc);
+		int cur_row = shown > 0 ? (shown - 1) : 0;
+
+		vcp->ycur = cur_row * vcp->y_charsize;
+		vcp->xcur_frac = VID_TO_POS(sb_col * vcp->x_charsize);
+	}
+
+	if (sync)
+		video_sync(vid, true);
+}
+
+/* ---- Scroll toolbar (y=120..135) ---- */
+
+static void bar_redraw(void)
+{
+	struct udevice *vid = NULL;
+	u16 *fb = get_fb(&vid);
+	char status[32];
+	u16 status_col;
+
+	if (!fb || !vid || !kbd_visible)
+		return;
+
+	fb_fill_rect(fb, 0, BAR_Y, SCR_W, BAR_H, COL_BAR_BG);
+	fb_fill_rect(fb, 0, BAR_Y, SCR_W, 1, COL_CYAN);
+
+	/* [0..63] ^ PGUP */
+	fb_fill_rect(fb, 1, BAR_Y + 2, 62, BAR_H - 3, COL_BAR_BTN);
+	fb_draw_rect(fb, 1, BAR_Y + 2, 62, BAR_H - 3, COL_BORDER);
+	fb_draw_str(fb, 14, BAR_Y + 4, "^ PGUP", COL_WHITE, 1);
+
+	/* [64..127] v PGDN */
+	fb_fill_rect(fb, 65, BAR_Y + 2, 62, BAR_H - 3, COL_BAR_BTN);
+	fb_draw_rect(fb, 65, BAR_Y + 2, 62, BAR_H - 3, COL_BORDER);
+	fb_draw_str(fb, 78, BAR_Y + 4, "v PGDN", COL_WHITE, 1);
+
+	/* [128..183] END */
+	fb_fill_rect(fb, 129, BAR_Y + 2, 54, BAR_H - 3,
+		     sb_scroll > 0 ? COL_KEY_ACTIVE : COL_BAR_BTN);
+	fb_draw_rect(fb, 129, BAR_Y + 2, 54, BAR_H - 3, COL_BORDER);
+	fb_draw_str(fb, 147, BAR_Y + 4, "END", COL_WHITE, 1);
+
+	/* [184..319] Status text */
+	if (sb_scroll > 0) {
+		snprintf(status, sizeof(status), "SCROLL -%d/%d",
+			 sb_scroll, sb_count);
+		status_col = COL_YELLOW;
+	} else {
+		snprintf(status, sizeof(status), "LIVE (%dL)", sb_count);
+		status_col = COL_GREEN;
+	}
+	fb_draw_str(fb, 192, BAR_Y + 4, status, status_col, 1);
+
+	video_sync(vid, true);
+}
+
+static bool bar_handle_tap(int x, int y)
+{
+	if (y < BAR_Y || y >= BAR_Y + BAR_H)
+		return false;
+
+	if (x < 64)
+		sb_set_scroll(sb_scroll + SB_PAGE_STEP);
+	else if (x < 128)
+		sb_set_scroll(sb_scroll - SB_PAGE_STEP);
+	else if (x < 184)
+		sb_set_scroll(0);
+	return true;
+}
+
 /* ---- Keyboard layout & rendering ---- */
 
 static void kbd_build_layout(void)
@@ -442,7 +661,7 @@ static void kbd_build_layout(void)
 	else
 		rows = rows_sym;
 
-	/* Rows 0..2: 10 keys of 32x28 px each */
+	/* Rows 0..2: 10 keys of 32x26 px each */
 	for (r = 0; r < 3; r++) {
 		for (c = 0; c < 10; c++) {
 			struct osk_key *k = &osk_keys[n++];
@@ -551,11 +770,11 @@ static void kbd_redraw_all(void)
 
 	kbd_build_layout();
 	fb_fill_rect(fb, 0, KBD_Y, SCR_W, KBD_H, COL_BG);
-	fb_fill_rect(fb, 0, KBD_Y, SCR_W, 1, COL_CYAN);
 
 	for (i = 0; i < osk_key_count; i++)
 		kbd_draw_key(fb, i, i == pressed_key);
 
+	bar_redraw();
 	video_sync(vid, true);
 }
 
@@ -565,7 +784,6 @@ static void kbd_show(void)
 	struct udevice *vc = get_vidconsole_dev();
 	struct video_priv *vp;
 	struct vidconsole_priv *vcp;
-	int top_rows;
 
 	if (!vid || !vc)
 		return;
@@ -575,32 +793,14 @@ static void kbd_show(void)
 	if (!kbd_visible) {
 		orig_ysize = vp->ysize;
 		orig_rows = vcp->rows;
-		top_rows = KBD_Y / vcp->y_charsize;
-
-		/*
-		 * If the console cursor is currently in the bottom region,
-		 * scroll the text up so the active prompt stays visible above
-		 * the keyboard.
-		 */
-		if (vcp->ycur + vcp->y_charsize > KBD_Y) {
-			int cur_row = vcp->ycur / vcp->y_charsize;
-			int shift = cur_row - (top_rows - 1);
-
-			if (shift > 0 && shift < orig_rows) {
-				vidconsole_move_rows(vc, 0, shift,
-						     orig_rows - shift);
-				vcp->ycur -= shift * vcp->y_charsize;
-			} else {
-				vcp->ycur = (top_rows - 1) * vcp->y_charsize;
-			}
-		}
-
-		vp->ysize = KBD_Y;
-		vcp->rows = top_rows;
+		vp->ysize = CON_H_KBD;
+		vcp->rows = CON_H_KBD / vcp->y_charsize;
 		kbd_visible = true;
 	}
 
+	sb_scroll = 0;
 	pressed_key = -1;
+	sb_render(false);
 	kbd_redraw_all();
 }
 
@@ -608,7 +808,6 @@ static void kbd_hide(void)
 {
 	struct udevice *vid = get_video_dev();
 	struct udevice *vc = get_vidconsole_dev();
-	u16 *fb = get_fb(NULL);
 
 	if (!kbd_visible)
 		return;
@@ -625,12 +824,12 @@ static void kbd_hide(void)
 	}
 
 	kbd_visible = false;
+	sb_scroll = 0;
 	pressed_key = -1;
+	dragging_console = false;
 
-	if (fb && vid) {
-		fb_fill_rect(fb, 0, KBD_Y, SCR_W, KBD_H, COL_BLACK);
-		video_sync(vid, true);
-	}
+	/* Restore full 30-row history view on the whole screen */
+	sb_render(true);
 }
 
 static int kbd_hit_test(int x, int y)
@@ -673,7 +872,6 @@ static bool other_console_key_pressed(void)
 static int touch_calibrate(void)
 {
 	struct udevice *vid = NULL;
-	struct udevice *vc = get_vidconsole_dev();
 	u16 *fb = get_fb(&vid);
 	int rx[4], ry[4];
 	int i, up_cnt;
@@ -771,16 +969,6 @@ static int touch_calibrate(void)
 		mdelay(10);
 	}
 
-	/* Clear screen and reset vidconsole cursor to top */
-	fb_fill_rect(fb, 0, 0, SCR_W, SCR_H, COL_BLACK);
-	if (vc) {
-		struct vidconsole_priv *vcp = dev_get_uclass_priv(vc);
-
-		vcp->xcur_frac = 0;
-		vcp->ycur = 0;
-	}
-	video_sync(vid, true);
-
 	in_calibrate = false;
 	pen_was_down = false;
 	ignore_until_up = false;
@@ -790,17 +978,10 @@ static int touch_calibrate(void)
 	return 0;
 
 cancelled:
-	fb_fill_rect(fb, 0, 0, SCR_W, SCR_H, COL_BLACK);
-	if (vc) {
-		struct vidconsole_priv *vcp = dev_get_uclass_priv(vc);
-
-		vcp->xcur_frac = 0;
-		vcp->ycur = 0;
-	}
-	video_sync(vid, true);
 	in_calibrate = false;
 	pen_was_down = false;
 	ignore_until_up = true;
+	sb_render(true);
 	printf("\nTouch calibration cancelled.\n");
 	return -ECANCELED;
 }
@@ -834,10 +1015,30 @@ static void touchkbd_poll(void)
 		}
 		pen_was_down = false;
 		ignore_until_up = false;
+		dragging_console = false;
 		return;
 	}
 
-	if (ignore_until_up || pen_was_down)
+	if (ignore_until_up)
+		return;
+
+	/* Continuous vertical drag-scroll when dragging inside console area */
+	if (dragging_console && kbd_visible) {
+		if (ts_read_raw(&rx, &ry) == 0 &&
+		    ts_raw_to_screen(rx, ry, &sx, &sy)) {
+			int dy = sy - drag_last_y;
+			int delta_lines = dy / 8;
+
+			if (delta_lines != 0) {
+				drag_last_y += delta_lines * 8;
+				/* Drag down = pull older lines down (scroll up) */
+				sb_set_scroll(sb_scroll + delta_lines);
+			}
+		}
+		return;
+	}
+
+	if (pen_was_down)
 		return;
 
 	pen_was_down = true;
@@ -855,7 +1056,7 @@ static void touchkbd_poll(void)
 		return;
 	}
 
-	/* Keyboard is visible: sample touch and handle key press */
+	/* Keyboard is visible: sample touch and route to console/toolbar/keys */
 	if (ts_read_raw(&rx, &ry) != 0) {
 		pen_was_down = false;
 		return;
@@ -863,9 +1064,25 @@ static void touchkbd_poll(void)
 	if (!ts_raw_to_screen(rx, ry, &sx, &sy))
 		return;
 
+	/* Touch in console area starts drag-scrolling */
+	if (sy < CON_H_KBD) {
+		dragging_console = true;
+		drag_last_y = sy;
+		return;
+	}
+
+	/* Touch on scroll toolbar */
+	if (bar_handle_tap(sx, sy))
+		return;
+
+	/* Touch on keyboard keys */
 	hit = kbd_hit_test(sx, sy);
 	if (hit < 0)
 		return;
+
+	/* Typing snaps console back to live bottom */
+	if (sb_scroll > 0 && osk_keys[hit].act != ACT_HIDE)
+		sb_set_scroll(0);
 
 	pressed_key = hit;
 	fb = get_fb(&vid);
@@ -958,7 +1175,8 @@ static int do_touch(struct cmd_tbl *cmdtp, int flag, int argc,
 		} else {
 			printf("Calibration: not calibrated\n");
 		}
-		printf("Keyboard: %s\n", kbd_visible ? "visible" : "hidden");
+		printf("Keyboard: %s, Scrollback: %d lines (offset=%d)\n",
+		       kbd_visible ? "visible" : "hidden", sb_count, sb_scroll);
 		return 0;
 	}
 
@@ -976,6 +1194,24 @@ static int do_touch(struct cmd_tbl *cmdtp, int flag, int argc,
 		}
 		if (!strcmp(argv[2], "off")) {
 			kbd_hide();
+			return 0;
+		}
+		return CMD_RET_USAGE;
+	}
+
+	if (!strcmp(argv[1], "scroll")) {
+		if (argc < 3)
+			return CMD_RET_USAGE;
+		if (!strcmp(argv[2], "up")) {
+			sb_set_scroll(sb_scroll + SB_PAGE_STEP);
+			return 0;
+		}
+		if (!strcmp(argv[2], "down")) {
+			sb_set_scroll(sb_scroll - SB_PAGE_STEP);
+			return 0;
+		}
+		if (!strcmp(argv[2], "end")) {
+			sb_set_scroll(0);
 			return 0;
 		}
 		return CMD_RET_USAGE;
@@ -1014,9 +1250,10 @@ static int do_touch(struct cmd_tbl *cmdtp, int flag, int argc,
 
 U_BOOT_CMD(
 	touch, 3, 0, do_touch,
-	"S3C2412 touchscreen and on-screen keyboard",
-	"info        - show ADC registers and calibration status\n"
-	"touch cal         - run 4-point touchscreen calibration\n"
-	"touch test        - live raw/screen coordinate readout\n"
-	"touch kbd on|off  - show or hide the on-screen keyboard"
+	"S3C2412 touchscreen, on-screen keyboard and console scrollback",
+	"info             - show ADC, calibration and scrollback status\n"
+	"touch cal              - run 4-point touchscreen calibration\n"
+	"touch test             - live raw/screen coordinate readout\n"
+	"touch kbd on|off       - show or hide the on-screen keyboard\n"
+	"touch scroll up|down|end - scroll console history"
 );
