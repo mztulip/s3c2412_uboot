@@ -36,7 +36,15 @@ static void lcd_debug_band(int idx, u16 color)
 
 int board_init(void)
 {
+	u32 gphcon;
+
 	lcd_debug_band(1, 0x07E0);	/* green: U-Boot reached board_init_r */
+
+	/* Ensure UART2 (GPH6=TXD2, GPH7=RXD2) and its PCLK (CLKCON[21]) are enabled */
+	setbits_le32((void __iomem *)(S3C2412_CLKPWR_BASE + CLKCON_OFFSET), 1 << 21);
+	gphcon = readl((void __iomem *)(S3C2412_GPIO_BASE + GPHCON_OFFSET));
+	gphcon = (gphcon & ~(0xf << 12)) | (0xa << 12);
+	writel(gphcon, (void __iomem *)(S3C2412_GPIO_BASE + GPHCON_OFFSET));
 
 	/*
 	 * ARM machine type for Linux: MACH_TYPE_SMDK2413 = 1022. Linux 6.1 mach-smdk2413.c has three records (S3C2413 887, SMDK2412 1009,
