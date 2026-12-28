@@ -498,6 +498,10 @@ static void acm_disable(struct usb_function *f)
 {
 	struct f_acm *f_acm = func_to_acm(f);
 
+	f_acm->connected = false;
+	f_acm->tx_on = false;
+	f_acm->handshake_bits = 0;
+
 	usb_ep_disable(f_acm->ep_out);
 	usb_ep_disable(f_acm->ep_in);
 	usb_ep_disable(f_acm->ep_notify);
@@ -650,13 +654,13 @@ static void acm_stdio_putc(struct stdio_dev *dev, const char c)
 {
 	struct f_acm *f_acm = stdio_to_acm(dev);
 
+	if (!f_acm->connected || !(f_acm->handshake_bits & ACM_CTRL_DTR))
+		return;
+
 	if (c == '\n')
 		buf_push(&f_acm->tx_buf, "\r", 1);
 
 	buf_push(&f_acm->tx_buf, &c, 1);
-
-	if (!f_acm->connected)
-		return;
 
 	__acm_tx(f_acm);
 }
@@ -665,15 +669,15 @@ static void acm_stdio_puts(struct stdio_dev *dev, const char *str)
 {
 	struct f_acm *f_acm = stdio_to_acm(dev);
 
+	if (!f_acm->connected || !(f_acm->handshake_bits & ACM_CTRL_DTR))
+		return;
+
 	while (*str) {
 		if (*str == '\n')
 			buf_push(&f_acm->tx_buf, "\r", 1);
 
 		buf_push(&f_acm->tx_buf, str++, 1);
 	}
-
-	if (!f_acm->connected)
-		return;
 
 	__acm_tx(f_acm);
 }
@@ -704,12 +708,13 @@ static int acm_stdio_start(struct stdio_dev *dev)
 	else
 		return -ENODEV;
 
-	while (!acm_connected(dev)) {
-		if (ctrlc())
-			return -ECANCELED;
-
-		schedule();
-	}
+	/*
+	 * Do not block waiting for a USB host: let UART console start at once.
+	 * acm_stdio_tstc() keeps polling dm_usb_gadget_handle_interrupts() in
+	 * the CONSOLE_MUX loop, so USB ACM attaches seamlessly whenever a host
+	 * connects.
+	 */
+	acm_connected(dev);
 
 	return 0;
 }
@@ -727,7 +732,7 @@ static void acm_stdio_flush(struct stdio_dev *dev)
 {
 	struct f_acm *f_acm = stdio_to_acm(dev);
 
-	if (f_acm)
+	if (f_acm && f_acm->connected)
 		__acm_tx(f_acm);
 }
 
