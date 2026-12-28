@@ -486,14 +486,29 @@ struct ftl *ftl_open(const struct ftl_io *io, ftl_u32 first, ftl_u32 last, ftl_u
 		goto fail;
 	if (scan(f) || (fix && fix_duplicates(f)))
 		goto fail;
-	for (blk = last + 1; blk-- > first;) {		/* highest hot block that still has room */
-		if (f->kind[blk] != K_HOT)
-			continue;
-		if (nfree_of(f, blk) < 0)
-			goto fail;
-		if (f->nfree[blk] < FTL_SPB) {
-			f->hot_open = blk;
-			break;
+	/*
+	 * Only reuse an existing open hot block if it sits BELOW the lowest free/dirty block;
+	 * otherwise leave hot_open = NOBLK so the first write calls reclaim_low() and opens a
+	 * new hot block at the bottom (never appending to a stale high block above WinCE's log).
+	 */
+	{
+		ftl_u32 low_usable = last + 1;
+
+		for (blk = first; blk <= last; blk++) {
+			if (f->kind[blk] == K_FREE || f->kind[blk] == K_DIRTY) {
+				low_usable = blk;
+				break;
+			}
+		}
+		for (blk = first; blk < low_usable; blk++) {
+			if (f->kind[blk] != K_HOT)
+				continue;
+			if (nfree_of(f, blk) < 0)
+				goto fail;
+			if (f->nfree[blk] < FTL_SPB) {
+				f->hot_open = blk;
+				break;
+			}
 		}
 	}
 	return f;
