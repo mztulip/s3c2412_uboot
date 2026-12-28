@@ -27,7 +27,8 @@
 #define CFG_EXTRA_ENV_SETTINGS \
 	"console=ttySAC2,115200n8\0" \
 	"dfu_alt_info=ram 0=uImage ram 31000000 100000\0" \
-	"bootargs=console=ttySAC2,115200 earlyprintk root=/dev/mtdblock3 rw rootfstype=ubifs\0" \
-	"loadaddr=0x30800000\0"
+	"bootargs=console=tty0 console=ttySAC2,115200n8 root=/dev/mmcblk0p2 rootwait rw\0" \
+	"loadaddr=0x30800000\0" \
+	"bootcmd_sd=if mmc rescan; then if fatload mmc 0:1 ${loadaddr} zImage; then bootz ${loadaddr}; fi; fi\0"
 
 #endif /* __CONFIG_H */
