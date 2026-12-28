@@ -46,3 +46,7 @@
 &udc {
 	status = "okay";
 };
+
+&sdi {
+	status = "okay";
+};

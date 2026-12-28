@@ -983,6 +983,13 @@ config FSL_ESDHC_PIN_MUX
 	bool "Perform esdhc device-tree fixup"
 	depends on (FSL_ESDHC || FSL_ESDHC_IMX) && OF_LIBFDT
 
+config MMC_S3C2412
+	bool "Samsung S3C2412/S3C2440 SDI host controller support"
+	depends on DM_MMC && ARCH_S3C24XX
+	help
+	  Enable support for the Samsung S3C2412/S3C2413/S3C2440 SDI
+	  (SD/MMC) host controller in PIO mode (supports SDSC/SDHC/SDXC).
+
 endmenu
 
 config SYS_FSL_ERRATUM_ESDHC111

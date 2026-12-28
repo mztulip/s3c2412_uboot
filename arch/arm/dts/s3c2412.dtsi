@@ -58,5 +58,11 @@
 			reg = <0x52000000 0x1000>;
 			status = "disabled";
 		};
+
+		sdi: mmc@5a000000 {
+			compatible = "samsung,s3c2412-sdi";
+			reg = <0x5a000000 0x1000>;
+			status = "disabled";
+		};
 	};
 };
