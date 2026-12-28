@@ -369,7 +369,25 @@ static void freebird_soft_reboot_2413boot(void)
 	}
 	chip->select_chip(mtd, -1);
 
-	printf("\nReboot via 2413Boot (0x30000198)\n");
+	/*
+	 * 2413Boot's GPIO_Init (0x30000b30) writes GPGCON = 0xff95ff8a (at 0xdc8),
+	 * which sets GPG11 (power hold) to EINT19 (0b10) instead of output (0b01).
+	 * On a manual power-on the user's finger holds the power button until
+	 * 0x30007e4c re-asserts GPG11=1; on a hands-free reboot the power-hold
+	 * circuit cuts battery power ~15 ms later (mid-banner). Patch the RAM copy
+	 * so GPG11 stays output-high throughout 2413Boot.
+	 */
+	{
+		u32 gpgcon_lit;
+
+		memcpy(&gpgcon_lit, stage + 0xdc8, sizeof(gpgcon_lit));
+		if (gpgcon_lit == 0xff95ff8a) {
+			gpgcon_lit = (gpgcon_lit & ~(3U << 22)) | (1U << 22);
+			memcpy(stage + 0xdc8, &gpgcon_lit, sizeof(gpgcon_lit));
+		}
+	}
+
+	printf("\nReboot via 2413Boot (0x30000198, GPG11 patched)\n");
 	flush_dcache_all();
 	mdelay(100);
 	board_quiesce_devices();
@@ -377,6 +395,8 @@ static void freebird_soft_reboot_2413boot(void)
 	g_dnl_clear_detach();
 	mdelay(500);			/* let host see USB disconnect */
 	wdt_stop();
+	setbits_le32(GPIO(GPGDAT_OFFSET), 1 << 11);
+	clrsetbits_le32(GPIO(GPGCON_OFFSET), 3 << 22, 1 << 22);
 	writel(0, GPIO(GSTATUS2_OFFSET));
 	writel(0, GPIO(GSTATUS3_OFFSET));
 	writel(0xffffffff, INTC(INTMSK_OFFSET));
