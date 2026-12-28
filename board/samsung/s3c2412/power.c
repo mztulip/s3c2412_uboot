@@ -325,20 +325,25 @@ static void __noreturn freebird_power_off(const char *why)
  * Soft reboot without dropping GPG11 (power hold):
  * Hardware resets (SWRSTCON / WDT) reset all GPIOs to inputs and the FreeBird
  * power-hold circuit cuts battery power; SLEEP+RTC alarm also does not wake
- * this board. Instead, read the first 4 KiB (Steppingstone) from NAND block 0
- * into SRAM at 0x00000000, tear down USB/WDT/caches/MMU, clear GSTATUS2/3, and
- * jump to 0x00000000. 2413Boot sees pc < 0x01000000 and GSTATUS2 == 0, copies
- * itself from NAND block 0 to 0x30000000, and cold-boots WinCE while GPG11
- * stays high throughout.
+ * this board; and jumping to 2413Boot's 0x00000000 entry rewrites MPLLCON and
+ * SDRAM registers while already running on MPLL/SDRAM.
+ *
+ * Instead, read 2413Boot (NAND block 0 = 128 x 2 KiB = 256 KiB) into 0x31000000,
+ * verify its signature (0x0 = 0xea000037, 0x198 = 0xeb00001e), tear down USB,
+ * WDT, interrupts and caches/MMU, copy it to 0x30000000 (U-Boot is relocated at
+ * 0x33f8xxxx so there is no overlap), and jump to 0x30000198 (stack init ->
+ * .data/.bss -> main). Clocks, SDRAM and GPG11 stay untouched and 2413Boot
+ * cold-boots WinCE cleanly.
  */
 void board_quiesce_devices(void);
 
-static void freebird_soft_reboot_steppingstone(void)
+static void freebird_soft_reboot_2413boot(void)
 {
-	static u8 sstone[4096];
+	u8 *stage = (u8 *)0x31000000;
 	struct mtd_info *mtd = get_nand_dev_by_index(0);
 	struct nand_chip *chip;
-	u32 word0;
+	u32 w0, w198;
+	int p;
 
 	if (!mtd || mtd->writesize != 2048)
 		return;
@@ -346,18 +351,25 @@ static void freebird_soft_reboot_steppingstone(void)
 	chip = mtd_to_nand(mtd);
 	chip->select_chip(mtd, 0);
 	chip->cmdfunc(mtd, NAND_CMD_READ0, 0, 0);
-	chip->read_buf(mtd, sstone, 4);
-	memcpy(&word0, sstone, sizeof(word0));
-	if ((word0 & 0x0f000000) != 0x0a000000) {
+	chip->read_buf(mtd, stage, 4);
+	memcpy(&w0, stage, sizeof(w0));
+	if (w0 != 0xea000037) {
 		chip->select_chip(mtd, -1);
 		return;
 	}
-	chip->read_buf(mtd, sstone + 4, 2048 - 4);
-	chip->cmdfunc(mtd, NAND_CMD_READ0, 0, 1);
-	chip->read_buf(mtd, sstone + 2048, 2048);
+	chip->read_buf(mtd, stage + 4, 2048 - 4);
+	memcpy(&w198, stage + 0x198, sizeof(w198));
+	if (w198 != 0xeb00001e) {
+		chip->select_chip(mtd, -1);
+		return;
+	}
+	for (p = 1; p < 128; p++) {
+		chip->cmdfunc(mtd, NAND_CMD_READ0, 0, p);
+		chip->read_buf(mtd, stage + p * 2048, 2048);
+	}
 	chip->select_chip(mtd, -1);
 
-	printf("\nReboot via Steppingstone (0x00000000, vec=0x%08x)\n", word0);
+	printf("\nReboot via 2413Boot (0x30000198)\n");
 	flush_dcache_all();
 	mdelay(100);
 	board_quiesce_devices();
@@ -371,23 +383,9 @@ static void freebird_soft_reboot_steppingstone(void)
 	writel(0xffffffff, INTC(SRCPND_OFFSET));
 	writel(0xffffffff, INTC(INTPND_OFFSET));
 	cleanup_before_linux();
-	/*
-	 * Copy into Steppingstone SRAM at PA 0x00000000 and jump there.
-	 * Hide the zero address from GCC so -fdelete-null-pointer-checks
-	 * and memcpy's nonnull attribute cannot optimize it away.
-	 */
-	{
-		volatile u32 *dst = (volatile u32 *)0x00000000;
-		const u32 *src = (const u32 *)sstone;
-		ulong entry = 0;
-		int w;
-
-		asm volatile("" : "+r"(dst));
-		for (w = 0; w < 4096 / 4; w++)
-			dst[w] = src[w];
-		asm volatile("mcr p15, 0, %0, c7, c10, 4\n"
-			     "bx %1" : : "r"(0), "r"(entry) : "memory");
-	}
+	memcpy((void *)0x30000000, stage, 128 * 2048);
+	asm volatile("mcr p15, 0, %0, c7, c10, 4\n"
+		     "bx %1" : : "r"(0), "r"(0x30000198UL) : "memory");
 	for (;;)
 		;
 }
@@ -395,7 +393,7 @@ static void freebird_soft_reboot_steppingstone(void)
 /* Called by reset_cpu() */
 void __noreturn freebird_reboot(void)
 {
-	freebird_soft_reboot_steppingstone();
+	freebird_soft_reboot_2413boot();
 	freebird_sleep("reset", true);
 }
 
